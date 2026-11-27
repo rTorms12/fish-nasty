@@ -541,10 +541,15 @@ FN.ui = (() => {
     const bands = C.depthBands;
     const mins = [0, ...bands.slice(0, -1).map(b => b.max)];
     return `<div class="panel-head"><strong>Map layers</strong><button class="icon-btn" data-action="layers-close">${ICON.close}</button></div>
-    <div class="seg">${[['sat', 'Satellite'], ['topo', 'Topo'], ['street', 'Streets'], ['dark', 'Dark']].map(([k, n]) => `<button class="${s.basemap === k ? 'on' : ''}" data-action="basemap" data-v="${k}">${n}</button>`).join('')}</div>
+    <div class="seg bm">${[['sat', 'Satellite'], ['aerial', 'Aerial'], ['topo', 'Topo'], ['street', 'Streets'], ['dark', 'Dark']].map(([k, n]) => `<button class="${s.basemap === k ? 'on' : ''}" data-action="basemap" data-v="${k}">${n}</button>`).join('')}</div>
+    ${s.basemap === 'aerial' ? `<div class="chips scroll yr">${[['fsa2025', '2025'], ['fsa2023', '2023'], ['fsa2021', '2021'], ['fsa2019', '2019'], ['fsa2017', '2017'], ['fsa2015', '2015'], ['hi', 'Sharpest']].map(([k, n]) => `<button class="chip sel ${(s.aerialYear || 'fsa2025') === k ? 'on' : ''}" data-action="aerial-year" data-v="${k}">${n}</button>`).join('')}</div>
+    <p class="muted small layer-note">State air photos. In clear lakes, switch off Depth shading to see sandbars, weed edges and reefs on the bottom. Water clarity and glare change from flight to flight, so try a few years. “Sharpest” adds county photos that are crisper on land but often darker on the water.</p>` : ''}
     <label class="switch"><input type="checkbox" data-toggle="relief" ${s.relief ? 'checked' : ''}><span>Depth shading</span></label>
     <label class="switch"><input type="checkbox" data-toggle="contours" ${s.contours ? 'checked' : ''}><span>Depth contours</span></label>
     <label class="switch"><input type="checkbox" data-toggle="labels" ${s.labels ? 'checked' : ''}><span>Depth labels (zoom 13+)</span></label>
+    <label class="switch"><input type="checkbox" data-toggle="fine" ${s.fine ? 'checked' : ''}><span>1-ft contours (zoomed in close)</span></label>
+    <label class="switch"><input type="checkbox" data-toggle="dropoffs" ${s.dropoffs ? 'checked' : ''}><span>Drop-off shading</span></label>
+    ${s.dropoffs ? `<p class="muted small layer-note"><i class="dk y"></i> a break &nbsp; <i class="dk r"></i> a sharp drop. Plain water is flat bottom.</p>` : ''}
     <label class="switch"><input type="checkbox" data-toggle="names" ${s.names !== false ? 'checked' : ''}><span>Lake names (zoom 11+)</span></label>
     <label class="switch"><input type="checkbox" data-toggle="radar" ${s.radar ? 'checked' : ''}><span>Weather radar</span></label>
     ${s.radar ? `<label class="switch sub"><input type="checkbox" data-toggle="radarLoop" ${s.radarLoop !== false ? 'checked' : ''}><span>Animate the last 30 minutes</span></label><p class="muted small radar-note">NWS NEXRAD radar, a new frame every 5 minutes. Greens are light rain or snow, yellows and reds are heavy.</p>` : ''}
@@ -553,7 +558,7 @@ FN.ui = (() => {
       <select data-depth="min">${mins.map(v => `<option value="${v}" ${v === s.depthMin ? 'selected' : ''}>${v} ft</option>`).join('')}</select><span>to</span>
       <select data-depth="max">${bands.map(b => `<option value="${b.max}" ${b.max === s.depthMax ? 'selected' : ''}>${b.max === 999 ? 'max' : b.max + ' ft'}</option>`).join('')}</select>
       <button class="btn small ghost" data-action="depth-reset">Reset</button></div></div>
-    <p class="muted small">Contours appear at zoom 10+. Depth data: MN DNR lake bathymetry (not for navigation).</p>`;
+    <p class="muted small">Contours appear at zoom 10+. The 1-ft lines and drop-off shading are estimated between the DNR's surveyed 5-ft contours. Depth data: MN DNR lake bathymetry (not for navigation).</p>`;
   }
   const legend = () => `<div class="legend-title">Depth</div>${C.depthBands.map(b => `<div class="lg"><i style="background:${b.color}"></i>${b.label}</div>`).join('')}`;
 

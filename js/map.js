@@ -6,7 +6,7 @@ FN.map = (() => {
   let map, accessGroup, locateGroup, pinsGroup;
   const base = {}, overlays = {};
   const pinMarkers = new Map();
-  const DEFAULTS = { basemap: 'sat', relief: true, contours: true, labels: true, names: true, opacity: 0.9, depthMin: 0, depthMax: 999, radar: false, radarLoop: true };
+  const DEFAULTS = { basemap: 'sat', relief: true, contours: true, labels: true, names: true, opacity: 0.9, depthMin: 0, depthMax: 999, radar: false, radarLoop: true, fine: true, dropoffs: false, aerialYear: 'fsa2025' };
   const settings = Object.assign({}, DEFAULTS, U.store.get(C.storageKeys.layers, {}));
   settings.radar = false;   // radar is a session thing: never on at launch
   const listeners = { tap: [], zoom: [], hold: [], label: [] };
@@ -34,6 +34,148 @@ FN.map = (() => {
       const params = typeof this.options.params === 'function' ? this.options.params(coords.z + (this.options.zoomOffset || 0) * -1) : (this.options.params || {});
       for (const [k, v] of Object.entries(params)) p.set(k, typeof v === 'string' ? v : JSON.stringify(v));
       return `${this._base}/${this.options.op || 'export'}?${p.toString()}`;
+    }
+  });
+
+  /* ---------- aerial photos (MnGeo) ----------
+     Statewide summer flights every two years (water color, clarity and glare differ a lot between them, so the year is a
+     choice), plus "hi": the newest statewide photo with the sharper county flights drawn on top where they exist. The county
+     flights are mostly early-spring photos: crisp on land, but the water is often too dark to see the bottom. */
+  const AERIAL_YEARS = ['fsa2025', 'fsa2023', 'fsa2021', 'fsa2019', 'fsa2017', 'fsa2015'];
+  // [layer name, west, south, east, north], oldest first so the newest photo ends up on top
+  const AERIAL_HI = [
+    ['nc13ft', -96.95, 45.44, -92.22, 47.94], ['meek13', -94.83, 44.87, -94.24, 45.45], ['carv13', -94.02, 44.63, -93.51, 44.98], ['scott13', -93.94, 44.51, -93.26, 44.82],
+    ['wash13', -93.05, 44.73, -92.72, 45.30], ['nw14', -97.14, 45.25, -92.21, 48.20], ['polk', -97.23, 47.31, -94.28, 48.59], ['itas18', -94.45, 46.99, -93.02, 47.92],
+    ['kooc20', -94.46, 47.82, -93.06, 48.73], ['rams20', -93.23, 44.88, -92.96, 45.14], ['carlton21', -93.07, 46.41, -92.29, 46.77], ['lesueur21', -94.03, 44.19, -93.52, 44.55],
+    ['doug22', -95.78, 45.74, -95.12, 46.13], ['mcle22', -94.51, 44.62, -94.00, 44.99], ['steele22', -93.41, 43.85, -93.04, 44.20], ['hen22', -93.77, 44.78, -93.18, 45.25],
+    ['belt23', -95.65, 47.35, -94.34, 48.59], ['rice23', -93.53, 44.19, -93.03, 44.55], ['lake24', -91.84, 46.91, -90.97, 48.21], ['lyon24', -96.11, 44.18, -95.57, 44.65],
+    ['met25', -94.08, 44.43, -92.68, 45.44], ['wab25', -92.56, 44.09, -91.84, 44.46], ['dak26', -93.35, 44.46, -92.71, 44.94]
+  ];
+  const AerialLayer = L.TileLayer.WMS.extend({
+    getTileUrl(coords) {
+      const b = this._tileCoordsToBounds(coords);
+      const hi = settings.aerialYear === 'hi' && coords.z >= 14 ? AERIAL_HI.filter(([, w, s, e, n]) => b.getEast() > w && b.getWest() < e && b.getNorth() > s && b.getSouth() < n).map(x => x[0]) : [];
+      this.wmsParams.layers = [AERIAL_YEARS.includes(settings.aerialYear) ? settings.aerialYear : 'fsa2025', ...hi].join(',');
+      return L.TileLayer.WMS.prototype.getTileUrl.call(this, coords);
+    }
+  });
+
+  /* ---------- fine depth: 1-ft contours and drop-off shading, read from the DNR's depth surface ----------
+     The DNR publishes a continuous depth raster for every mapped lake (it is what tap-to-read uses). Its map service only
+     hands it out as a picture, but that picture is a plain gray ramp: white at the surface, darker with depth, about 0.41 ft
+     per gray level, clipped near 105 ft. Each tile downloads that picture, turns gray back into feet, smooths it, then draws
+     contour lines every foot (marching squares) and tints steep bottom. It is the same survey read more finely: lines between
+     the DNR's 5-ft contours are estimated, not measured. */
+  let demK = 0.412, demChecked = false;
+  function calibrateDem(latlng, gray) {
+    const p = new URLSearchParams({ geometry: `${latlng.lng},${latlng.lat}`, geometryType: 'esriGeometryPoint', sr: '4326', layers: 'all:3', tolerance: '1', mapExtent: `${latlng.lng - 0.01},${latlng.lat - 0.01},${latlng.lng + 0.01},${latlng.lat + 0.01}`, imageDisplay: '400,400,96', returnGeometry: 'false', f: 'json' });
+    fetch(`${C.gis.bathy}/identify?${p}`).then(r => r.json()).then(j => {
+      const a = j.results && j.results[0] && j.results[0].attributes;
+      const v = a ? parseFloat(a['Stretch.Pixel Value'] != null ? a['Stretch.Pixel Value'] : a['Pixel Value']) : NaN;
+      if (!isFinite(v)) return;
+      const k = -v / (255 - gray);
+      if (k > 0.37 && k < 0.455 && Math.abs(k - demK) > 0.006) { demK = k; for (const key of ['fine', 'slope']) if (overlays[key] && map.hasLayer(overlays[key])) overlays[key].redraw(); }
+    }).catch(() => { /* keep the built-in scale */ });
+  }
+  function drawFine(canvas, img, o) {
+    const { N, M, G, dpr, size, groundM, origin, mode } = o;
+    const tmp = document.createElement('canvas'); tmp.width = tmp.height = G;
+    const tctx = tmp.getContext('2d', { willReadFrequently: true }); tctx.drawImage(img, 0, 0, G, G);
+    const px = tctx.getImageData(0, 0, G, G).data;
+    const raw = new Float32Array(G * G), ok = new Uint8Array(G * G);
+    let any = false, deepest = 255, deepIdx = -1;
+    for (let i = 0, p = 0; i < G * G; i++, p += 4) {
+      if (px[p + 3] > 200 && px[p] > 1) { ok[i] = 1; raw[i] = (255 - px[p]) * demK; any = true; if (px[p] < deepest) { deepest = px[p]; deepIdx = i; } }
+    }
+    if (!any) return;
+    if (!demChecked && deepIdx >= 0 && deepest < 215) {   // check the gray-to-feet scale once per session against a real depth reading
+      demChecked = true;
+      const mx = origin.x + ((deepIdx % G) + 0.5 - M) * origin.mpp, my = origin.y - (Math.floor(deepIdx / G) + 0.5 - M) * origin.mpp;
+      calibrateDem(L.CRS.EPSG3857.unproject(L.point(mx, my)), deepest);
+    }
+    // Smooth away the 0.4-ft gray steps (two passes of a 3x3 mean that never reaches across the shoreline)
+    const blur = src => {
+      const out = new Float32Array(G * G);
+      for (let y = 0; y < G; y++) for (let x = 0; x < G; x++) {
+        const i = y * G + x; if (!ok[i]) continue;
+        let s = 0, n = 0;
+        for (let dy = -1; dy <= 1; dy++) { const yy = y + dy; if (yy < 0 || yy >= G) continue; for (let dx = -1; dx <= 1; dx++) { const xx = x + dx; if (xx < 0 || xx >= G) continue; const j = yy * G + xx; if (ok[j]) { s += src[j]; n++; } } }
+        out[i] = s / n;
+      }
+      return out;
+    };
+    const z = blur(blur(raw));
+    const ctx = canvas.getContext('2d');
+    const sc = size * dpr / N;
+    const lo = settings.depthMin || 0, hi = settings.depthMax >= 999 ? 1e9 : settings.depthMax;
+
+    // ---- drop-off shading: how fast the bottom falls away (yellow = a break, red = a sharp drop) ----
+    if (mode === 'slope') {
+      const im = tctx.createImageData(N, N), out = im.data;
+      for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+        const gx = x + M, gy = y + M, i = gy * G + gx;
+        if (!ok[i] || !ok[i - 1] || !ok[i + 1] || !ok[i - G] || !ok[i + G] || z[i] < lo || z[i] > hi) continue;
+        const dzx = (z[i + 1] - z[i - 1]) / 2, dzy = (z[i + G] - z[i - G]) / 2;
+        const slope = Math.sqrt(dzx * dzx + dzy * dzy) * 0.3048 / groundM;   // rise over run
+        if (slope < 0.025) continue;
+        const t = Math.min(1, (slope - 0.025) / 0.11), q = (y * N + x) * 4;
+        out[q] = 255; out[q + 1] = Math.round(220 - 150 * t); out[q + 2] = Math.round(40 + 10 * t); out[q + 3] = Math.round(255 * (0.30 + 0.42 * t));
+      }
+      const sh = document.createElement('canvas'); sh.width = sh.height = N; sh.getContext('2d').putImageData(im, 0, 0);
+      ctx.imageSmoothingEnabled = true; ctx.drawImage(sh, 0, 0, N, N, 0, 0, size * dpr, size * dpr);
+      return;
+    }
+
+    // ---- 1-ft contours (marching squares with linear interpolation, so the lines are smooth at any zoom) ----
+    {
+      const minor = new Path2D(), major = new Path2D();
+      const X = gx => (gx - M) * sc, Y = gy => (gy - M) * sc;
+      for (let gy = M - 1; gy < M + N; gy++) for (let gx = M - 1; gx < M + N; gx++) {
+        const i = gy * G + gx;
+        if (!ok[i] || !ok[i + 1] || !ok[i + G] || !ok[i + G + 1]) continue;
+        const a = z[i], b = z[i + 1], c = z[i + G + 1], d = z[i + G];           // corners: top-left, top-right, bottom-right, bottom-left
+        const mn = Math.min(a, b, c, d), mx = Math.max(a, b, c, d);
+        const crowded = mx - mn > 0.62;   // on a steep bank the 1-ft lines would pile into a solid band: leave that to the 5-ft lines
+        for (let L1 = Math.max(1, Math.ceil(mn)); L1 <= mx; L1++) {
+          if (L1 === mn && L1 === mx) continue;
+          if (L1 < lo || L1 > hi) continue;
+          if (crowded && L1 % 5 !== 0) continue;
+          const pts = [];
+          if ((a < L1) !== (b < L1)) pts.push(X(gx + (L1 - a) / (b - a)), Y(gy));
+          if ((b < L1) !== (c < L1)) pts.push(X(gx + 1), Y(gy + (L1 - b) / (c - b)));
+          if ((d < L1) !== (c < L1)) pts.push(X(gx + (L1 - d) / (c - d)), Y(gy + 1));
+          if ((a < L1) !== (d < L1)) pts.push(X(gx), Y(gy + (L1 - a) / (d - a)));
+          const path = L1 % 5 === 0 ? major : minor;
+          for (let k = 0; k + 3 < pts.length; k += 4) { path.moveTo(pts[k], pts[k + 1]); path.lineTo(pts[k + 2], pts[k + 3]); }
+        }
+      }
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = 'rgba(4,20,31,.35)'; ctx.lineWidth = 2.2 * dpr; ctx.stroke(minor);       // faint dark casing keeps the lines readable on pale shallows
+      ctx.strokeStyle = 'rgba(255,255,255,.62)'; ctx.lineWidth = 0.9 * dpr; ctx.stroke(minor);
+      if (!settings.contours) { ctx.strokeStyle = 'rgba(4,20,31,.45)'; ctx.lineWidth = 3 * dpr; ctx.stroke(major); ctx.strokeStyle = 'rgba(255,255,255,.9)'; ctx.lineWidth = 1.4 * dpr; ctx.stroke(major); }   // the DNR's own 5-ft lines normally cover these
+    }
+  }
+  // Two instances share this class: 'lines' sits under the DNR contours, 'slope' is laid over everything so the color reads on top of the lines
+  const FineDepth = L.GridLayer.extend({
+    options: { tileSize: 512, minZoom: 12, updateWhenIdle: true, updateWhenZooming: false, keepBuffer: 1, className: 'fn-fine', zIndex: 3, mode: 'lines' },
+    createTile(coords, done) {
+      const canvas = L.DomUtil.create('canvas', 'leaflet-tile');
+      const size = this.getTileSize().x, dpr = Math.min(2, window.devicePixelRatio || 1);
+      canvas.width = canvas.height = size * dpr;
+      const mode = this.options.mode;
+      const N = 256, M = 6, G = N + 2 * M;
+      const b = this._tileCoordsToBounds(coords);
+      const sw = L.CRS.EPSG3857.project(b.getSouthWest()), ne = L.CRS.EPSG3857.project(b.getNorthEast());
+      const mpp = (ne.x - sw.x) / N, pad = mpp * M;
+      const q = new URLSearchParams({ bbox: `${sw.x - pad},${sw.y - pad},${ne.x + pad},${ne.y + pad}`, bboxSR: '3857', imageSR: '3857', size: `${G},${G}`, format: 'png32', transparent: 'true', layers: 'show:3', f: 'image' });
+      const img = new Image(); img.crossOrigin = 'anonymous';
+      img.onload = () => {
+        try { drawFine(canvas, img, { N, M, G, dpr, size, mode, groundM: mpp * Math.cos(b.getCenter().lat * Math.PI / 180), origin: { x: sw.x, y: ne.y, mpp } }); } catch (e) { /* leave the tile empty */ }
+        done(null, canvas);
+      };
+      img.onerror = () => done(null, canvas);
+      img.src = `${C.gis.bathy}/export?${q.toString()}`;
+      return canvas;
     }
   });
 
@@ -141,14 +283,19 @@ FN.map = (() => {
       L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', Object.assign({ attribution: 'Imagery © Esri' }, fast)),
       L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}', Object.assign({ opacity: 0.9 }, fast))
     ]);
+    const aerial = new AerialLayer(C.gis.aerial, { layers: 'fsa2025', format: 'image/jpeg', version: '1.1.1', tileSize: 512, maxZoom: 19, updateWhenZooming: false, keepBuffer: 2, attribution: 'Air photos: MnGeo, USDA FSA' });
+    if (L.Browser.retina) aerial.wmsParams.width = aerial.wmsParams.height = 1024;   // photos are sharp enough to use the extra pixels
+    base.aerial = L.layerGroup([aerial, L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}', Object.assign({ opacity: 0.85 }, fast))]);
     base.topo = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}', { maxZoom: 19, attribution: 'Topo © Esri' });
     base.street = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap contributors' });
     base.dark = L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', { maxZoom: 19, subdomains: 'abcd', attribution: '© OpenStreetMap, © CARTO' });
 
-    overlays.relief = new DynamicLayer(C.gis.relief, { className: 'fn-relief', op: 'exportImage', minZoom: 9, opacity: settings.opacity, renderScale: 1, format: 'png8', params: { noData: '255', noDataInterpretation: 'esriNoDataMatchAll' }, attribution: 'Depth data © MN DNR' });
-    overlays.contours = new DynamicLayer(C.gis.bathy, { minZoom: C.map.contourMinZoom, opacity: 1, renderScale: 1.5, params: z => ({ dynamicLayers: contourLayers(z) }) });
+    overlays.relief = new DynamicLayer(C.gis.relief, { className: 'fn-relief', zIndex: 2, op: 'exportImage', minZoom: 9, opacity: settings.opacity, renderScale: 1, format: 'png8', params: { noData: '255', noDataInterpretation: 'esriNoDataMatchAll' }, attribution: 'Depth data © MN DNR' });
+    overlays.contours = new DynamicLayer(C.gis.bathy, { zIndex: 5, minZoom: C.map.contourMinZoom, opacity: 1, renderScale: 1.5, params: z => ({ dynamicLayers: contourLayers(z) }) });
+    overlays.fine = new FineDepth({ mode: 'lines', zIndex: 3, minZoom: 15 });
+    overlays.slope = new FineDepth({ mode: 'slope', zIndex: 6, minZoom: 12, className: 'fn-slope' });
     overlays.outlines = new DynamicLayer(C.gis.bathy, {
-      minZoom: 8, maxZoom: C.map.contourMinZoom - 1, renderScale: 1, format: 'png8',
+      zIndex: 4, minZoom: 8, maxZoom: C.map.contourMinZoom - 1, renderScale: 1, format: 'png8',
       params: { dynamicLayers: [{ id: 21, source: mapLayer(1), drawingInfo: { renderer: { type: 'simple', symbol: { type: 'esriSFS', style: 'esriSFSSolid', color: [111, 179, 236, 70], outline: sls([200, 230, 255, 220], 1) } } } }] }
     });
 
@@ -173,7 +320,7 @@ FN.map = (() => {
     for (const k of Object.keys(base)) if (map.hasLayer(base[k])) map.removeLayer(base[k]);
     (base[settings.basemap] || base.sat).addTo(map);
     map.getContainer().classList.toggle('basemap-light', settings.basemap === 'street' || settings.basemap === 'topo');
-    const want = { outlines: true, relief: settings.relief, contours: settings.contours };
+    const want = { outlines: true, relief: settings.relief, contours: settings.contours, fine: !!settings.fine, slope: !!settings.dropoffs };
     for (const [k, on] of Object.entries(want)) {
       const l = overlays[k];
       if (on && !map.hasLayer(l)) l.addTo(map);
@@ -218,9 +365,12 @@ FN.map = (() => {
 
   function update(patch) {
     const redraw = ('depthMin' in patch) || ('depthMax' in patch) || ('labels' in patch);
+    const redrawFine = ('depthMin' in patch) || ('depthMax' in patch) || ('fine' in patch) || ('dropoffs' in patch) || ('contours' in patch);
     Object.assign(settings, patch);
     applySettings();
     if (redraw) overlays.contours.redraw();
+    if (redrawFine) for (const k of ['fine', 'slope']) if (map.hasLayer(overlays[k])) overlays[k].redraw();
+    if ('aerialYear' in patch && map.hasLayer(base.aerial)) base.aerial.eachLayer(l => { if (l.wmsParams) l.redraw(); });
     if ('names' in patch) renderLabels();
   }
 

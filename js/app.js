@@ -878,7 +878,7 @@
 
   /* ---------- events (delegated) ---------- */
   // Things done on the map itself (layers, pin tools, popups): they never drag a closed panel back up
-  const MAP_ONLY = new Set(['sheet-close', 'sheet-open', 'layers-close', 'basemap', 'depth-reset', 'pin-gps', 'pin-place', 'pin-cancel', 'pin-menu-close', 'pin-here', 'pin-open', 'pin-copy', 'pin-delete', 'fly', 'zoom-lake', 'radar-toggle', 'feed-pin']);
+  const MAP_ONLY = new Set(['sheet-close', 'sheet-open', 'layers-close', 'basemap', 'aerial-year', 'depth-reset', 'pin-gps', 'pin-place', 'pin-cancel', 'pin-menu-close', 'pin-here', 'pin-open', 'pin-copy', 'pin-delete', 'fly', 'zoom-lake', 'radar-toggle', 'feed-pin']);
   document.addEventListener('click', e => {
     const el = e.target.closest('[data-action]');
     if (!el) {
@@ -927,6 +927,7 @@
       case 'fly': FN.map.flyTo(Number(el.dataset.lat), Number(el.dataset.lon), 15); peekMap(); break;
       case 'layers-close': $('#layers-panel').classList.add('hidden'); break;
       case 'basemap': FN.map.update({ basemap: el.dataset.v }); renderLayers(); break;
+      case 'aerial-year': FN.map.update({ aerialYear: el.dataset.v }); renderLayers(); break;
       case 'depth-reset': FN.map.update({ depthMin: 0, depthMax: 999 }); renderLayers(); break;
       case 'top': openTop(); break;
       case 'top-species': S.topSpecies = el.dataset.code; U.store.set('fn.topSpecies', S.topSpecies); rerender(); break;
@@ -987,7 +988,7 @@
     const el = e.target;
     if (el.dataset.change === 'survey') { S.surveyIdx = Number(el.value); S.lengthSpecies = null; rerender(); }
     else if (el.dataset.change === 'length-species') { S.lengthSpecies = el.value; rerender(); }
-    else if (el.dataset.toggle) FN.map.update({ [el.dataset.toggle]: el.checked });
+    else if (el.dataset.toggle) { FN.map.update({ [el.dataset.toggle]: el.checked }); renderLayers(); }
     else if (el.dataset.depth) {
       const s = FN.map.getSettings();
       const v = Number(el.value);

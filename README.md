@@ -47,6 +47,7 @@ Netlify Drop (drag the folder onto app.netlify.com/drop) and Cloudflare Pages wo
 | Feature | Source | Endpoint |
 |---|---|---|
 | Lake search, species list, size/depth, special regs, invasives | MN DNR LakeFinder | `maps.dnr.state.mn.us/cgi-bin/lakefinder/search.cgi` |
+| Air photos (Aerial basemap) | MnGeo image server, USDA FSA and county flights | `imageserver.gisdata.mn.gov/cgi-bin/wms` (layers `fsa2025` … `fsa2015`, county layers) |
 | Weather radar tiles | NWS NEXRAD composite via Iowa State Mesonet | `mesonet.agron.iastate.edu/cache/tile.py/1.0.0/nexrad-n0q-900913[-m05m…]/{z}/{x}/{y}.png` |
 | Weather alerts | National Weather Service API | `api.weather.gov/alerts/active?point=lat,lon` |
 | Fisheries surveys, catch tables, lengths, narrative, clarity | MN DNR LakeFinder | `maps.dnr.state.mn.us/cgi-bin/lakefinder/detail.cgi?type=lake_survey` |
@@ -161,6 +162,14 @@ icons/                app icons
 - Weather for a list of lakes (weekend ranking) is fetched in one Open-Meteo request for all of them, plus one for the temperature history, instead of two per lake. Requests for the same spot made at the same moment share one download.
 - The bottom sheet moves by `transform` only while a finger is down; its layout-affecting offset is written once on release.
 - Typed form values (catch form, pin editor, sign-in) are carried across background re-renders, so a sync finishing or the phone waking up never clears a half-filled form.
+
+## Finer depth detail
+
+The DNR's contours come in 5-ft steps (10 ft on some lakes) and most were traced from paper maps, so there is no finer survey to download. Three things squeeze more out of what exists:
+
+- **1-ft contours** (zoom 15+, on by default). The DNR also publishes a continuous depth raster per lake. Its map service only serves it as a picture, but that picture is a plain gray ramp (white at the surface, about 0.41 ft per gray level, clipped near 105 ft). `FineDepth` in `js/map.js` downloads that picture per tile, turns gray back into feet (the scale is checked once per session against a real depth reading), smooths it, and draws a line every foot with marching squares. Lines are skipped where they would pile up on a steep bank. They are estimates between the surveyed contours, not new soundings.
+- **Drop-off shading** (off by default). The same surface, colored by how fast the bottom falls: yellow for a break, red for a sharp drop, drawn above the contour lines.
+- **Aerial basemap.** Minnesota's own air photos (MnGeo WMS): statewide flights from 2015 to 2025, selectable by year because water clarity and glare differ between flights, plus a "Sharpest" option that lays county flights on top. With Depth shading switched off, clear lakes show sandbars, weed edges and reefs directly.
 
 ## Lake labels
 

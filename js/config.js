@@ -3,7 +3,7 @@ window.FN = window.FN || {};
 
 FN.config = {
   appName: 'Fish Nasty',
-  version: '1.16.0',
+  version: '1.17.0',
   tz: 'America/Chicago',
 
   // Minnesota DNR LakeFinder (public JSON/HTML endpoints, CORS enabled)
@@ -20,7 +20,8 @@ FN.config = {
     bathy:  'https://enterprise.gisdata.mn.gov/aghost/rest/services/us_mn_state_dnr/water_lake_bathymetry/MapServer',
     relief: 'https://enterprise.gisdata.mn.gov/aghost/rest/services/us_mn_state_dnr/water_lake_bathy_shaded_relief/ImageServer',
     access: 'https://enterprise.gisdata.mn.gov/aghost/rest/services/us_mn_state_dnr/struc_water_access_sites/FeatureServer/0',
-    hydro:  'https://enterprise.gisdata.mn.gov/aghost/rest/services/us_mn_state_dnr/water_dnr_hydrography/MapServer'
+    hydro:  'https://enterprise.gisdata.mn.gov/aghost/rest/services/us_mn_state_dnr/water_dnr_hydrography/MapServer',
+    aerial: 'https://imageserver.gisdata.mn.gov/cgi-bin/wms'   // MnGeo air photos (statewide 2025 plus sharper county flights)
   },
 
   weather: 'https://api.open-meteo.com/v1/forecast',

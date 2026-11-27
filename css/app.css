@@ -168,6 +168,9 @@ select { font: inherit; background: var(--panel-2); color: var(--text); border: 
 .alert-banner { display: flex; width: 100%; gap: 10px; align-items: center; text-align: left; border: 0; border-left: 5px solid #7fc8ff; border-radius: 14px; background: var(--panel-2); color: var(--text); padding: 10px 12px; margin: 0 0 10px; }
 .sev-extreme { border-left-color: #ff5a5a !important; background: rgba(255,90,90,.12) !important; } .sev-severe { border-left-color: #ff9d3b !important; background: rgba(255,157,59,.12) !important; } .sev-moderate { border-left-color: #ffd34d !important; } .sev-minor { border-left-color: #7fc8ff !important; }
 .switch.sub { padding-left: 30px; } .radar-note { margin: 0 0 4px 30px; }
+.layer-note { margin: 0 0 6px; } .layer-note .dk { display: inline-block; width: 14px; height: 10px; border-radius: 3px; vertical-align: -1px; } .dk.y { background: #ffdc28; } .dk.r { background: #ff4632; }
+.seg.bm button { font-size: 12.5px; padding: 7px 2px; }
+#layers-panel .chips.yr { margin: 0 0 6px; padding: 0 0 4px; }
 /* personal bests */
 .pb-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 6px 0 10px; }
 .pb-card { display: flex; flex-direction: column; text-align: left; border: 1px solid var(--line); background: var(--panel-2); border-radius: 14px; overflow: hidden; color: var(--text); padding: 0; }
@@ -275,6 +278,8 @@ select { font: inherit; background: var(--panel-2); color: var(--text); border: 
   #layers-panel .panel-head .icon-btn { width: 40px; height: 40px; }
   #layers-panel .seg { margin: 8px 0 12px; }
   #layers-panel .seg button { font-size: 15.5px; padding: 11px 4px; }
+  #layers-panel .seg.bm button { font-size: 13.5px; padding: 11px 1px; }
+  #layers-panel .layer-note { font-size: 13.5px; }
   #layers-panel .switch { padding: 12px 0; font-size: 17px; }
   #layers-panel .switch input { width: 27px; height: 27px; }
   #layers-panel .range { font-size: 15px; padding: 12px 0 8px; }
