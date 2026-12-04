@@ -171,6 +171,16 @@ The DNR's contours come in 5-ft steps (10 ft on some lakes) and most were traced
 - **Drop-off shading** (off by default). The same surface, colored by how fast the bottom falls: yellow for a break, red for a sharp drop, drawn above the contour lines.
 - **Aerial basemap.** Minnesota's own air photos (MnGeo WMS): statewide flights from 2015 to 2025, selectable by year because water clarity and glare differ between flights, plus a "Sharpest" option that lays county flights on top. With Depth shading switched off, clear lakes show sandbars, weed edges and reefs directly.
 
+## Structure finder
+
+"Find structure" on a lake's Overview tab (`js/structure.js`) pulls the DNR depth raster for the whole lake in one request, masks it to that lake's outline, and reads the bottom shape:
+
+- **Humps** and **holes** by prominence: how far a high (or low) spot stands clear of everything around it before the bottom rises (or falls) again. The way off a hump is reported as a **saddle**.
+- **Points** and **inside turns** from how hard the depth contours bend: along a contour, depth rising to both sides is a point, falling to both sides is a cup.
+- **Sharp breaks** and **flats** as connected patches of steep or level bottom.
+
+Markers are kept at least 125 m apart (the more useful kind wins), limited per kind, and held to water people fish. Each one can be saved as a pin. Everything comes from the DNR survey, mostly 5-ft contours, so features too small to bend a contour do not appear. Ranking by species, season and wind is the planned second step.
+
 ## Lake labels
 
 Each lake with a DNR page gets one chip on the map: a solid fish icon and the name in a dark see-through pill, and the whole chip is the tap target. The selected lake's chip turns bright blue and is always drawn, even zoomed out or with lake names switched off, so there is no separate selection marker. Lakes without a DNR page show a plain name. The depth shading is deepened with a CSS filter on its tile layer (`.fn-relief`).

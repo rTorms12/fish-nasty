@@ -156,6 +156,29 @@ FN.ui = (() => {
     <div class="tab-body">${body}</div>`;
   }
 
+  /* ---------------- STRUCTURE FINDER ---------------- */
+  const stBadge = it => `<span class="st-n" style="--c:${esc(it.color)}">${it.n}</span>`;
+  function structureSection(S) {
+    const T = S.structure, L = S.lake;
+    const mine = T && T.lakeId === L.id;
+    if (!mine || (!T.loading && !T.items && !T.error)) {
+      return `<div class="card st-card"><div class="row"><div class="trophy">🧭</div><div class="grow"><div class="big">Find structure</div><div class="muted small">Scan this lake's bottom for humps, points, inside turns, sharp breaks and flats, and mark them on the map.</div></div></div><div class="actions"><button class="btn" data-action="structure-find">Find structure on ${esc(L.name)}</button></div></div>`;
+    }
+    if (T.loading) return `<div class="card st-card">${spinner('Reading the bottom of ' + L.name + '…')}</div>`;
+    if (T.error) return `<div class="card st-card"><div class="big">Find structure</div>${errorBox(T.error)}<div class="actions"><button class="btn ghost small" data-action="structure-find">Try again</button></div></div>`;
+    if (!T.items.length) return `<div class="card st-card"><div class="big">Structure on this lake</div><p class="muted small">Nothing stood out. The bottom here is an even bowl on the DNR map, with no humps, points or sharp breaks big enough to show.</p></div>`;
+    const rows = T.items.map(it => `<button class="st-row" data-action="structure-go" data-n="${it.n}">${stBadge(it)}<div class="grow"><div class="t">${esc(it.name)} <span class="muted">· ${it.depth} ft</span></div><div class="s">${esc(it.text)}</div></div><div class="chev">›</div></button>`).join('');
+    return `<h2>Structure on this lake <span class="muted small">(${T.items.length})</span></h2><div class="card st-card">${rows}</div>
+      <p class="muted small">Read from the DNR depth map, so each spot is a place to check with your electronics, not a guarantee. Small rock piles and cribs do not show on a 5-ft survey. Tap a spot to see it on the map and save it as a pin. Hide the markers with “Structure spots” in Layers.</p>`;
+  }
+  function structurePopup(it, lake) {
+    return `<div class="pin-popup"><div class="pp-name">${stBadge(it)} ${esc(it.name)} · ${it.depth} ft</div>
+      <div class="pp-notes">${esc(it.text)}</div>
+      <div class="pp-coords">${it.lat.toFixed(5)}, ${it.lon.toFixed(5)}</div>
+      <div class="pp-actions"><button class="btn small" data-action="pin-here" data-lat="${it.lat}" data-lon="${it.lon}" data-depth="${it.depth}" data-lake-id="${esc(lake.id)}" data-lake-name="${esc(lake.name)}" data-name="${esc(lake.name + ' ' + it.name.toLowerCase() + ' · ' + it.depth + ' ft')}">${ICON.pin} Save as pin</button>
+      <a class="btn small ghost" href="https://www.google.com/maps/dir/?api=1&destination=${it.lat},${it.lon}" target="_blank" rel="noopener">Directions ${ICON.ext}</a></div></div>`;
+  }
+
   // One-line banner for the most serious active NWS alert; tap for the weather page
   function alertBanner(alerts, action) {
     if (!alerts || !alerts.length) return '';
@@ -197,6 +220,7 @@ FN.ui = (() => {
     const trio = ['WAE', 'NOP', 'BLC', 'LMB'].map(FN.profileFor).filter(p => !sp.length || present.has(p.name));
     const seasonTitle = season === 'winter' ? 'Where to look through the ice' : `Where to look this ${season}`;
     if (trio.length) parts.push(`<h2>${seasonTitle}</h2><div class="list tight">${trio.map(p => `<div class="krow"><div class="k">${speciesIcon(p.code || ['WAE', 'NOP', 'BLC', 'LMB'].find(c => FN.profileFor(c).name === p.name), 'md')} <span>${esc(p.name)}</span></div><div class="v">${esc(p.depth[season])}</div></div>`).join('')}</div><p class="muted small">Changes with the season: spring (ice-out to May), summer, fall, and ice (December–March).</p>`);
+    parts.push(structureSection(S));
 
     const lakePins = (S.pins || []).filter(p => pinOnLake(p, L));
     if (lakePins.length) parts.push(`<h2>My pins on this lake</h2><div class="list">${lakePins.map(pinRow).join('')}</div>`);
@@ -550,6 +574,7 @@ FN.ui = (() => {
     <label class="switch"><input type="checkbox" data-toggle="fine" ${s.fine ? 'checked' : ''}><span>1-ft contours (zoomed in close)</span></label>
     <label class="switch"><input type="checkbox" data-toggle="dropoffs" ${s.dropoffs ? 'checked' : ''}><span>Drop-off shading</span></label>
     ${s.dropoffs ? `<p class="muted small layer-note"><i class="dk y"></i> a break &nbsp; <i class="dk r"></i> a sharp drop. Plain water is flat bottom.</p>` : ''}
+    <label class="switch"><input type="checkbox" data-toggle="structure" ${s.structure !== false ? 'checked' : ''}><span>Structure spots (after Find structure)</span></label>
     <label class="switch"><input type="checkbox" data-toggle="names" ${s.names !== false ? 'checked' : ''}><span>Lake names (zoom 11+)</span></label>
     <label class="switch"><input type="checkbox" data-toggle="radar" ${s.radar ? 'checked' : ''}><span>Weather radar</span></label>
     ${s.radar ? `<label class="switch sub"><input type="checkbox" data-toggle="radarLoop" ${s.radarLoop !== false ? 'checked' : ''}><span>Animate the last 30 minutes</span></label><p class="muted small radar-note">NWS NEXRAD radar, a new frame every 5 minutes. Greens are light rain or snow, yellows and reds are heavy.</p>` : ''}
@@ -574,5 +599,5 @@ FN.ui = (() => {
     return `<div class="depth-popup">${html}</div>`;
   };
 
-  return { ICON, home, lake, top, quickForecast, searchResults, layersPanel, legend, depthPopup, spinner, errorBox, ratingBadge, scoreRing, pinPopup, pinEditor, pinMenu, speciesIcon, gearShort, lakeRow, pinRow, windowText, alertBanner };
+  return { ICON, home, lake, top, quickForecast, searchResults, layersPanel, legend, depthPopup, spinner, errorBox, ratingBadge, scoreRing, pinPopup, pinEditor, pinMenu, speciesIcon, gearShort, lakeRow, pinRow, windowText, alertBanner, structurePopup };
 })();

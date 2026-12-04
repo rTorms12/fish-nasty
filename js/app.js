@@ -20,7 +20,7 @@
     catchForm: null, catchPhotoFile: null, catchBusy: false, openCatch: null, buddies: null,
     welcome: false, welcomeSeen: U.store.get('fn.welcome', false),
     profileRange: null, installPrompt: null, a2hsDismissed: U.store.get('fn.a2hs', false),
-    wx: null, homeAlerts: null, lakeAlerts: null, homeLoc: null
+    wx: null, homeAlerts: null, lakeAlerts: null, homeLoc: null, structure: null
   };
   let reqId = 0;
 
@@ -253,6 +253,7 @@
     document.title = `${lake.name} · Fish Nasty`;
     pushRecent(lake);
     if (window.matchMedia('(max-width: 899px)').matches) setSheet('full');   // a lake opens full screen; pull the bar down to see the map
+    if (S.structure && S.structure.lakeId !== lake.id) { S.structure = null; FN.map.showStructure([]); }   // spots belong to the lake they were found on
     S.lakeAlerts = null; if (lake.lat != null) FN.weather.alerts(lake.lat, lake.lon).then(a => { if (S.lake && S.lake.id === lake.id) { S.lakeAlerts = a; if (a.length && S.view === 'lake') rerender(); } });
     FN.map.showLake(lake, { fit });   // after the sheet is sized, so the lake is framed in the part of the map the half-height sheet leaves visible
     FN.map.showAccess([]);
@@ -440,6 +441,20 @@
     if (!S.quick || !S.quick.weather) return;
     const sp = S.species !== 'ALL' && S.quick.codes.includes(S.species) ? S.species : 'ALL';
     S.quick.bite = FN.forecast.compute(S.quick.weather, S.quick.lat, S.quick.lon, sp, S.catches, { history: S.quick.history });
+  }
+
+  /* ---------- structure finder ---------- */
+  async function findStructure() {
+    const lake = S.lake; if (!lake) return;
+    S.structure = { lakeId: lake.id, loading: true, items: null, error: null }; rerender();
+    try {
+      const r = await FN.structure.analyze(lake);
+      if (!S.lake || S.lake.id !== lake.id) return;
+      S.structure = { lakeId: lake.id, loading: false, items: r.items, error: null };
+      FN.map.showStructure(r.items, it => FN.ui.structurePopup(it, lake));
+      if (r.items.length) toast(`${r.items.length} spot${r.items.length === 1 ? '' : 's'} marked on ${lake.name}`);
+    } catch (e) { if (S.lake && S.lake.id === lake.id) S.structure = { lakeId: lake.id, loading: false, items: null, error: e.message || 'Could not read this lake.' }; }
+    if (S.view === 'lake') rerender();
   }
 
   /* ---------- weather page ---------- */
@@ -878,7 +893,7 @@
 
   /* ---------- events (delegated) ---------- */
   // Things done on the map itself (layers, pin tools, popups): they never drag a closed panel back up
-  const MAP_ONLY = new Set(['sheet-close', 'sheet-open', 'layers-close', 'basemap', 'aerial-year', 'depth-reset', 'pin-gps', 'pin-place', 'pin-cancel', 'pin-menu-close', 'pin-here', 'pin-open', 'pin-copy', 'pin-delete', 'fly', 'zoom-lake', 'radar-toggle', 'feed-pin']);
+  const MAP_ONLY = new Set(['sheet-close', 'sheet-open', 'layers-close', 'basemap', 'aerial-year', 'structure-go', 'depth-reset', 'pin-gps', 'pin-place', 'pin-cancel', 'pin-menu-close', 'pin-here', 'pin-open', 'pin-copy', 'pin-delete', 'fly', 'zoom-lake', 'radar-toggle', 'feed-pin']);
   document.addEventListener('click', e => {
     const el = e.target.closest('[data-action]');
     if (!el) {
@@ -974,7 +989,9 @@
       case 'pin-place': setPlaceMode(true); break;
       case 'pin-cancel': setPlaceMode(false); break;
       case 'pin-menu-close': closePinMenu(); break;
-      case 'pin-here': FN.map.closePopups(); addPin(Number(el.dataset.lat), Number(el.dataset.lon), { source: 'tap', depth: el.dataset.depth != null ? Number(el.dataset.depth) : null, lakeId: el.dataset.lakeId || null, lakeName: el.dataset.lakeName || null }); break;
+      case 'structure-find': findStructure(); break;
+      case 'structure-go': peekMap(); FN.map.openStructure(Number(el.dataset.n)); break;
+      case 'pin-here': FN.map.closePopups(); addPin(Number(el.dataset.lat), Number(el.dataset.lon), { source: 'tap', name: el.dataset.name || undefined, depth: el.dataset.depth != null ? Number(el.dataset.depth) : null, lakeId: el.dataset.lakeId || null, lakeName: el.dataset.lakeName || null }); break;
       case 'pin-open': e.stopPropagation(); peekMap(); FN.map.openPin(el.dataset.id); break;
       case 'pin-edit': e.stopPropagation(); editPin(el.dataset.id); break;
       case 'pin-back': leavePinEditor(); break;

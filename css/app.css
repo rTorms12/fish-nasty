@@ -493,6 +493,13 @@ input[type="file"]::file-selector-button { font: inherit; background: var(--pane
 @media (min-width: 900px) { .fabs { top: 14px; right: 16px; } .panel, .legend { top: 14px; right: 86px; } .zoomctl { display: flex; } #zoom-hint { left: calc(var(--panel-w) + 16px); top: 14px; } }
 
 /* ---------- survey trends & best bet ---------- */
+/* structure finder */
+.st-pin .st { width: 26px; height: 26px; border-radius: 9px; background: var(--c); border: 2px solid #fff; box-shadow: 0 2px 7px rgba(0,0,0,.55); display: flex; align-items: center; justify-content: center; color: #04141f; font-size: 13px; font-weight: 800; }
+.st-n { display: inline-flex; align-items: center; justify-content: center; min-width: 24px; height: 24px; padding: 0 5px; border-radius: 8px; background: var(--c); color: #04141f; font-size: 12.5px; font-weight: 800; flex: none; vertical-align: middle; }
+.st-card { padding: 6px 10px; } .st-card > .row, .st-card > .actions, .st-card > .big, .st-card > .loading { margin-left: 4px; margin-right: 4px; } .st-card > .row { padding-top: 8px; } .st-card > .actions { padding-bottom: 8px; }
+.st-row { display: flex; gap: 10px; align-items: center; width: 100%; text-align: left; border: 0; background: transparent; padding: 9px 4px; color: var(--text); border-bottom: 1px solid var(--line); border-radius: 10px; transition: background-color .15s ease; }
+.st-row:last-child { border-bottom: 0; } .st-row:active { background: var(--panel-3); }
+.st-row .t { font-weight: 700; } .st-row .s { color: var(--muted); font-size: 12.5px; }
 /* survey: fish list, then lengths by year */
 .sv-intro { margin: -2px 0 10px; }
 .sv-list { display: flex; flex-direction: column; gap: 8px; }

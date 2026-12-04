@@ -3,10 +3,10 @@ window.FN = window.FN || {};
 
 FN.map = (() => {
   const C = FN.config, U = FN.util;
-  let map, accessGroup, locateGroup, pinsGroup;
+  let map, accessGroup, locateGroup, pinsGroup, structGroup;
   const base = {}, overlays = {};
   const pinMarkers = new Map();
-  const DEFAULTS = { basemap: 'sat', relief: true, contours: true, labels: true, names: true, opacity: 0.9, depthMin: 0, depthMax: 999, radar: false, radarLoop: true, fine: true, dropoffs: false, aerialYear: 'fsa2025' };
+  const DEFAULTS = { basemap: 'sat', relief: true, contours: true, labels: true, names: true, opacity: 0.9, depthMin: 0, depthMax: 999, radar: false, radarLoop: true, fine: true, dropoffs: false, aerialYear: 'fsa2025', structure: true };
   const settings = Object.assign({}, DEFAULTS, U.store.get(C.storageKeys.layers, {}));
   settings.radar = false;   // radar is a session thing: never on at launch
   const listeners = { tap: [], zoom: [], hold: [], label: [] };
@@ -302,6 +302,7 @@ FN.map = (() => {
     accessGroup = L.layerGroup().addTo(map);
     locateGroup = L.layerGroup().addTo(map);
     pinsGroup = L.layerGroup().addTo(map);
+    structGroup = L.layerGroup();
     labelGroup.addTo(map);
     applySettings();
     map.on('moveend zoomend', scheduleLabels);
@@ -329,6 +330,7 @@ FN.map = (() => {
     overlays.relief.setOpacity(settings.opacity);
     if (accessGroup) accessGroup.bringToFront && accessGroup.bringToFront();
     syncRadar();
+    if (structGroup) { if (settings.structure !== false && !map.hasLayer(structGroup)) structGroup.addTo(map); if (settings.structure === false && map.hasLayer(structGroup)) map.removeLayer(structGroup); }
     U.store.set(C.storageKeys.layers, Object.assign({}, settings, { radar: false }));
   }
 
@@ -527,6 +529,25 @@ FN.map = (() => {
     else open();
   }
   function setPlaceMode(on) { map.getContainer().classList.toggle('placing', !!on); }
+
+  /* ---------- structure spots found on the open lake (numbered, colored by kind) ---------- */
+  const structMarkers = new Map();
+  function showStructure(items, popupHtml) {
+    structGroup.clearLayers(); structMarkers.clear();
+    for (const it of items || []) {
+      const m = L.marker([it.lat, it.lon], { icon: L.divIcon({ className: 'st-pin', html: `<div class="st" style="--c:${it.color}"><b>${it.n}</b></div>`, iconSize: [26, 26], iconAnchor: [13, 13] }), zIndexOffset: 450, title: `${it.name} · ${it.depth} ft` });
+      m.bindPopup(popupHtml(it), { maxWidth: 270 });
+      structGroup.addLayer(m); structMarkers.set(it.n, m);
+    }
+  }
+  function openStructure(n) {
+    const m = structMarkers.get(n); if (!m) return;
+    if (settings.structure === false) update({ structure: true });
+    const ll = m.getLatLng(), z = Math.max(map.getZoom(), 15);
+    const open = () => m.openPopup();
+    if (map.getCenter().distanceTo(ll) > 5 || map.getZoom() !== z) { map.once('moveend', open); try { map.flyTo(ll, z, { duration: 0.6 }); } catch (e) { map.off('moveend', open); map.setView(ll, z, { animate: false }); open(); } }
+    else open();
+  }
   function closePopups() { map.closePopup(); }
 
   function locate() {
@@ -562,5 +583,5 @@ FN.map = (() => {
   const getMap = () => map;
   const getSettings = () => settings;
 
-  return { init, update, showLake, showAccess, flyTo, locate, popup, onTap, onZoom, onHold, onLabel, getMap, getSettings, DEFAULTS, renderPins, openPin, setPlaceMode, closePopups, utmToLatLng, nearestLakeName };
+  return { init, update, showLake, showAccess, showStructure, openStructure, demScale: () => demK, flyTo, locate, popup, onTap, onZoom, onHold, onLabel, getMap, getSettings, DEFAULTS, renderPins, openPin, setPlaceMode, closePopups, utmToLatLng, nearestLakeName };
 })();
