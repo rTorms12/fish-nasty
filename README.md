@@ -171,6 +171,10 @@ The DNR's contours come in 5-ft steps (10 ft on some lakes) and most were traced
 - **Drop-off shading** (off by default). The same surface, colored by how fast the bottom falls: yellow for a break, red for a sharp drop, drawn above the contour lines.
 - **Aerial basemap.** Minnesota's own air photos (MnGeo WMS): statewide flights from 2015 to 2025, selectable by year because water clarity and glare differ between flights, plus a "Sharpest" option that lays county flights on top. With Depth shading switched off, clear lakes show sandbars, weed edges and reefs directly.
 
+## Public landings
+
+Every public water access the DNR lists (about 3,000) is loaded once, in two small requests kept on the device for a week, and drawn on the map as you browse: small dots from zoom 9, boat badges from zoom 11. Trailer launches are solid amber, carry-in accesses are outlined. Lake chips carry a small boat when the lake has a landing, and a chip that would sit on a landing slides just clear of it. Tapping a landing shows ramps, docks and trailer parking, with Lake info and Directions. "Public landings" in Layers turns them off; the open lake's own landings always show.
+
 ## Structure finder
 
 "Find structure" on a lake's Overview tab (`js/structure.js`) pulls the DNR depth raster for the whole lake in one request, masks it to that lake's outline, and reads the bottom shape:

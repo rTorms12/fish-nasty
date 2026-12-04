@@ -574,6 +574,7 @@ FN.ui = (() => {
     <label class="switch"><input type="checkbox" data-toggle="fine" ${s.fine ? 'checked' : ''}><span>1-ft contours (zoomed in close)</span></label>
     <label class="switch"><input type="checkbox" data-toggle="dropoffs" ${s.dropoffs ? 'checked' : ''}><span>Drop-off shading</span></label>
     ${s.dropoffs ? `<p class="muted small layer-note"><i class="dk y"></i> a break &nbsp; <i class="dk r"></i> a sharp drop. Plain water is flat bottom.</p>` : ''}
+    <label class="switch"><input type="checkbox" data-toggle="landings" ${s.landings !== false ? 'checked' : ''}><span>Public landings</span></label>
     <label class="switch"><input type="checkbox" data-toggle="structure" ${s.structure !== false ? 'checked' : ''}><span>Structure spots (after Find structure)</span></label>
     <label class="switch"><input type="checkbox" data-toggle="names" ${s.names !== false ? 'checked' : ''}><span>Lake names (zoom 11+)</span></label>
     <label class="switch"><input type="checkbox" data-toggle="radar" ${s.radar ? 'checked' : ''}><span>Weather radar</span></label>

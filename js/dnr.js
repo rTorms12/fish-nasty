@@ -197,6 +197,27 @@ FN.dnr = (() => {
     lat: f.geometry.coordinates[1],
     lon: f.geometry.coordinates[0]
   });
+  // Every public water access in Minnesota (about 3,000), fetched once in two pages and kept in memory; the service worker
+  // keeps the pages for a week. Light fields only: the map needs a dot, a name and a few facts for the popup.
+  let allAccessP = null;
+  function allAccess() {
+    if (allAccessP) return allAccessP;
+    const fields = 'objectid,access_name,administrator,launch_type,ramp_surface,number_of_ramps,number_of_docks,trailer_parking_spaces_non_ada,lake_name,dow_lake_id';
+    const page = off => getJSON(`${C.gis.access}/query?where=1%3D1&outFields=${fields}&returnGeometry=true&outSR=4326&geometryPrecision=5&orderByFields=objectid&resultOffset=${off}&resultRecordCount=2000&f=json`);
+    allAccessP = (async () => {
+      const out = [];
+      for (let off = 0; off < 12000; off += 2000) {
+        const d = await page(off);
+        for (const f of d.features || []) {
+          const a = f.attributes, gm = f.geometry; if (!gm || gm.x == null) continue;
+          out.push({ oid: a.objectid, name: a.access_name, admin: a.administrator, launch: a.launch_type, surface: a.ramp_surface, ramps: a.number_of_ramps, docks: a.number_of_docks, trailerSpaces: a.trailer_parking_spaces_non_ada, lakeName: a.lake_name, dow: a.dow_lake_id, lat: gm.y, lon: gm.x });
+        }
+        if (!d.exceededTransferLimit || !(d.features || []).length) break;
+      }
+      return out;
+    })().catch(e => { allAccessP = null; throw e; });
+    return allAccessP;
+  }
   async function accessSites(lake) {
     const id = typeof lake === 'string' ? lake : lake.id;
     const prefix = FN.util.dowPrefix(id);
@@ -306,5 +327,5 @@ FN.dnr = (() => {
     return { year: years.length ? Math.max(...years) : null, years, source: src[rows[0].data_src] || rows[0].data_src || 'unknown', mapIds: rows.map(r => r.mapid).filter(Boolean), basins: rows.length };
   }
 
-  return { search, byId, resolve, detail, stocking, accessSites, nearby, identify, bathyMeta };
+  return { search, byId, resolve, detail, stocking, accessSites, allAccess, nearby, identify, bathyMeta };
 })();
