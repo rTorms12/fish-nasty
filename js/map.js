@@ -74,11 +74,17 @@ FN.map = (() => {
       const v = a ? parseFloat(a['Stretch.Pixel Value'] != null ? a['Stretch.Pixel Value'] : a['Pixel Value']) : NaN;
       if (!isFinite(v)) return;
       const k = -v / (255 - gray);
-      if (k > 0.37 && k < 0.455 && Math.abs(k - demK) > 0.006) { demK = k; for (const key of ['fine', 'slope', 'relief']) if (overlays[key] && map.hasLayer(overlays[key])) overlays[key].redraw(); }
+      if (k > 0.37 && k < 0.455 && Math.abs(k - demK) > 0.006) { demK = k; gridCache.clear(); for (const key of ['fine', 'slope', 'relief']) if (overlays[key] && map.hasLayer(overlays[key])) overlays[key].redraw(); }
     }).catch(() => { /* keep the built-in scale */ });
   }
-  function drawFine(canvas, img, o) {
-    const { N, M, G, dpr, size, groundM, origin, mode } = o;
+  /* One decode and one smoothing per downloaded depth picture, shared by the depth colors, the 1-ft lines and the drop-off
+     shading (all three ask for the same picture). The smoothing removes the 0.4-ft gray steps: a 3-cell mean across, then
+     down, twice, that never reaches over the shoreline. */
+  const gridCache = new Map();
+  function demGrid(img, o) {
+    const { M, G, origin } = o, key = img.src;
+    let g = gridCache.get(key);
+    if (g) return g;
     const tmp = document.createElement('canvas'); tmp.width = tmp.height = G;
     const tctx = tmp.getContext('2d', { willReadFrequently: true }); tctx.drawImage(img, 0, 0, G, G);
     const px = tctx.getImageData(0, 0, G, G).data;
@@ -87,31 +93,50 @@ FN.map = (() => {
     for (let i = 0, p = 0; i < G * G; i++, p += 4) {
       if (px[p + 3] > 200 && px[p] > 1) { ok[i] = 1; raw[i] = (255 - px[p]) * demK; any = true; if (px[p] < deepest) { deepest = px[p]; deepIdx = i; } }
     }
-    if (!any) return;
-    if (!demChecked && deepIdx >= 0 && deepest < 215) {   // check the gray-to-feet scale once per session against a real depth reading
-      demChecked = true;
-      const mx = origin.x + ((deepIdx % G) + 0.5 - M) * origin.mpp, my = origin.y - (Math.floor(deepIdx / G) + 0.5 - M) * origin.mpp;
-      calibrateDem(L.CRS.EPSG3857.unproject(L.point(mx, my)), deepest);
-    }
-    // Smooth away the 0.4-ft gray steps (two passes of a 3x3 mean that never reaches across the shoreline)
-    const blur = src => {
-      const out = new Float32Array(G * G);
-      for (let y = 0; y < G; y++) for (let x = 0; x < G; x++) {
-        const i = y * G + x; if (!ok[i]) continue;
-        let s = 0, n = 0;
-        for (let dy = -1; dy <= 1; dy++) { const yy = y + dy; if (yy < 0 || yy >= G) continue; for (let dx = -1; dx <= 1; dx++) { const xx = x + dx; if (xx < 0 || xx >= G) continue; const j = yy * G + xx; if (ok[j]) { s += src[j]; n++; } } }
-        out[i] = s / n;
+    g = { any, ok, z: raw };
+    if (any) {
+      if (!demChecked && deepIdx >= 0 && deepest < 215) {   // check the gray-to-feet scale once per session against a real depth reading
+        demChecked = true;
+        const mx = origin.x + ((deepIdx % G) + 0.5 - M) * origin.mpp, my = origin.y - (Math.floor(deepIdx / G) + 0.5 - M) * origin.mpp;
+        calibrateDem(L.CRS.EPSG3857.unproject(L.point(mx, my)), deepest);
       }
-      return out;
-    };
-    const z = blur(blur(raw));
+      const pass = (src, step) => {
+        const out = new Float32Array(G * G), last = G * G - G;
+        for (let i = 0; i < G * G; i++) {
+          if (!ok[i]) continue;
+          let v = src[i], n = 1;
+          if (step === 1 ? i % G > 0 : i >= G) { const j = i - step; if (ok[j]) { v += src[j]; n++; } }
+          if (step === 1 ? i % G < G - 1 : i < last) { const j = i + step; if (ok[j]) { v += src[j]; n++; } }
+          out[i] = v / n;
+        }
+        return out;
+      };
+      g.z = pass(pass(pass(pass(raw, 1), G), 1), G);
+    }
+    gridCache.set(key, g);
+    if (gridCache.size > 18) gridCache.delete(gridCache.keys().next().value);
+    return g;
+  }
+  /* Tiles are drawn one after another with a breather in between, so a screenful of new tiles never freezes a pan or pinch */
+  const jobs = []; let jobsRunning = false;
+  function runJobs() {
+    const t = performance.now();
+    while (jobs.length && performance.now() - t < 7) jobs.shift()();
+    if (jobs.length) setTimeout(runJobs, 0); else jobsRunning = false;
+  }
+  function later(fn) { jobs.push(fn); if (!jobsRunning) { jobsRunning = true; setTimeout(runJobs, 0); } }
+
+  function drawFine(canvas, img, o) {
+    const { N, M, G, dpr, size, groundM, mode } = o;
+    const { any, ok, z } = demGrid(img, o);
+    if (!any) return;
     const ctx = canvas.getContext('2d');
     const sc = size * dpr / N;
     const lo = settings.depthMin || 0, hi = settings.depthMax >= 999 ? 1e9 : settings.depthMax;
 
     // ---- drop-off shading: how fast the bottom falls away (yellow = a break, red = a sharp drop) ----
     if (mode === 'slope') {
-      const im = tctx.createImageData(N, N), out = im.data;
+      const im = new ImageData(N, N), out = im.data;
       for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
         const gx = x + M, gy = y + M, i = gy * G + gx;
         if (!ok[i] || !ok[i - 1] || !ok[i + 1] || !ok[i - G] || !ok[i + G] || z[i] < lo || z[i] > hi) continue;
@@ -169,10 +194,10 @@ FN.map = (() => {
       const mpp = (ne.x - sw.x) / N, pad = mpp * M;
       const q = new URLSearchParams({ bbox: `${sw.x - pad},${sw.y - pad},${ne.x + pad},${ne.y + pad}`, bboxSR: '3857', imageSR: '3857', size: `${G},${G}`, format: 'png32', transparent: 'true', layers: 'show:3', f: 'image' });
       const img = new Image(); img.crossOrigin = 'anonymous';
-      img.onload = () => {
-        try { drawFine(canvas, img, { N, M, G, dpr, size, mode, groundM: mpp * Math.cos(b.getCenter().lat * Math.PI / 180), origin: { x: sw.x, y: ne.y, mpp } }); } catch (e) { /* leave the tile empty */ }
+      img.onload = () => later(() => {
+        if (canvas.parentNode) { try { drawFine(canvas, img, { N, M, G, dpr, size, mode, groundM: mpp * Math.cos(b.getCenter().lat * Math.PI / 180), origin: { x: sw.x, y: ne.y, mpp } }); } catch (e) { /* leave the tile empty */ } }
         done(null, canvas);
-      };
+      });
       img.onerror = () => done(null, canvas);
       img.src = `${C.gis.bathy}/export?${q.toString()}`;
       return canvas;
@@ -201,34 +226,10 @@ FN.map = (() => {
   })();
   function drawFill(canvas, img, o) {
     const { N, M, G, groundM } = o;
-    const tmp = document.createElement('canvas'); tmp.width = tmp.height = G;
-    const tctx = tmp.getContext('2d', { willReadFrequently: true }); tctx.drawImage(img, 0, 0, G, G);
-    const px = tctx.getImageData(0, 0, G, G).data;
-    const raw = new Float32Array(G * G), ok = new Uint8Array(G * G);
-    let any = false, deepest = 255, deepIdx = -1;
-    for (let i = 0, p = 0; i < G * G; i++, p += 4) if (px[p + 3] > 200 && px[p] > 1) { ok[i] = 1; raw[i] = (255 - px[p]) * demK; any = true; if (px[p] < deepest) { deepest = px[p]; deepIdx = i; } }
+    const { any, ok, z } = demGrid(img, o);
     if (!any) return;
-    if (!demChecked && deepIdx >= 0 && deepest < 215) {   // check the gray-to-feet scale once per session against a real depth reading
-      demChecked = true;
-      const mx = o.origin.x + ((deepIdx % G) + 0.5 - M) * o.origin.mpp, my = o.origin.y - (Math.floor(deepIdx / G) + 0.5 - M) * o.origin.mpp;
-      calibrateDem(L.CRS.EPSG3857.unproject(L.point(mx, my)), deepest);
-    }
-    // Two passes of a 3-cell mean (across, then down) that never reach over the shoreline: removes the 0.4-ft gray steps
-    const pass = (src, step) => {
-      const out = new Float32Array(G * G);
-      for (let i = 0; i < G * G; i++) {
-        if (!ok[i]) continue;
-        const x = i % G;
-        let s = src[i], n = 1;
-        if (step === 1 ? x > 0 : i >= G) { const j = i - step; if (ok[j]) { s += src[j]; n++; } }
-        if (step === 1 ? x < G - 1 : i < G * G - G) { const j = i + step; if (ok[j]) { s += src[j]; n++; } }
-        out[i] = s / n;
-      }
-      return out;
-    };
-    const z = pass(pass(pass(pass(raw, 1), G), 1), G);
     const lo = settings.depthMin || 0, hi = settings.depthMax >= 999 ? 1e9 : settings.depthMax;
-    const im = tctx.createImageData(N, N), out = im.data;
+    const im = new ImageData(N, N), out = im.data;
     const ve = 7 * 0.3048 / groundM;   // feet of depth per cell, as a slope, exaggerated so gentle lake bottoms still show their shape
     for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
       const i = (y + M) * G + x + M; if (!ok[i]) continue;
@@ -243,27 +244,24 @@ FN.map = (() => {
         out[q] = 18 + g * 0.16; out[q + 1] = 30 + g * 0.18; out[q + 2] = 46 + g * 0.2; out[q + 3] = 205;
       } else { out[q] = Math.min(255, RAMP_LUT[k] * f); out[q + 1] = Math.min(255, RAMP_LUT[k + 1] * f); out[q + 2] = Math.min(255, RAMP_LUT[k + 2] * f); out[q + 3] = 255; }
     }
-    const sh = document.createElement('canvas'); sh.width = sh.height = N; sh.getContext('2d').putImageData(im, 0, 0);
-    const ctx = canvas.getContext('2d'); ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(sh, 0, 0, N, N, 0, 0, canvas.width, canvas.height);
+    canvas.getContext('2d').putImageData(im, 0, 0);   // the tile's canvas is exactly the grid; the browser stretches it smoothly on screen
   }
   const DepthFill = L.GridLayer.extend({
     options: { tileSize: 512, minZoom: 9, updateWhenIdle: true, updateWhenZooming: false, keepBuffer: 2, className: 'fn-relief', zIndex: 2, attribution: 'Depth data © MN DNR' },
     createTile(coords, done) {
       const canvas = L.DomUtil.create('canvas', 'leaflet-tile');
-      const size = this.getTileSize().x, dpr = Math.min(2, window.devicePixelRatio || 1);
-      canvas.width = canvas.height = size * dpr;
+      const N = 256, M = 6, G = N + 2 * M;
+      canvas.width = canvas.height = N;   // a small canvas per tile: a quarter-megabyte each instead of four, which matters on phones
       const b = this._tileCoordsToBounds(coords);
-      // From zoom 15 this is the very request the 1-ft contours make, so the picture is downloaded once
-      const N = coords.z >= 15 ? 256 : 500, M = 6, G = N + 2 * M;
+      // The same request the 1-ft contours and the drop-off shading make, so the picture is downloaded and decoded once
       const sw = L.CRS.EPSG3857.project(b.getSouthWest()), ne = L.CRS.EPSG3857.project(b.getNorthEast());
       const mpp = (ne.x - sw.x) / N, pad = mpp * M;
       const q = new URLSearchParams({ bbox: `${sw.x - pad},${sw.y - pad},${ne.x + pad},${ne.y + pad}`, bboxSR: '3857', imageSR: '3857', size: `${G},${G}`, format: 'png32', transparent: 'true', layers: 'show:3', f: 'image' });
       const img = new Image(); img.crossOrigin = 'anonymous';
-      img.onload = () => {
-        try { drawFill(canvas, img, { N, M, G, groundM: mpp * Math.cos(b.getCenter().lat * Math.PI / 180), origin: { x: sw.x, y: ne.y, mpp } }); } catch (e) { /* leave the tile empty */ }
+      img.onload = () => later(() => {
+        if (canvas.parentNode) { try { drawFill(canvas, img, { N, M, G, groundM: mpp * Math.cos(b.getCenter().lat * Math.PI / 180), origin: { x: sw.x, y: ne.y, mpp } }); } catch (e) { /* leave the tile empty */ } }
         done(null, canvas);
-      };
+      });
       img.onerror = () => done(null, canvas);
       img.src = `${C.gis.bathy}/export?${q.toString()}`;
       return canvas;
