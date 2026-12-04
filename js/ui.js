@@ -594,7 +594,7 @@ FN.ui = (() => {
     const rows = C.depthBands.map(b => {
       const min = from; from = b.max;
       const inRange = on && min >= lo && b.max <= hi;
-      return `<button class="lg ${on ? (inRange ? 'on' : 'off') : ''}" data-action="depth-band" data-min="${min}" data-max="${b.max}" aria-pressed="${inRange}"><i style="background:rgb(${b.fill.join(',')})"></i>${b.label}</button>`;
+      return `<button class="lg ${on ? (inRange ? 'on' : 'off') : ''}" data-action="depth-band" data-min="${min}" data-max="${b.max}" aria-pressed="${inRange}"><i style="background:rgb(${b.shade.join(',')})"></i>${b.label}</button>`;
     }).join('');
     return `<div class="legend-title">Depth</div>${rows}${on ? '<button class="lg-all" data-action="depth-reset">Show all depths</button>' : '<div class="lg-hint">Tap a depth to highlight it</div>'}`;
   };

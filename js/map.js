@@ -60,13 +60,23 @@ FN.map = (() => {
     }
   });
 
-  /* ---------- fine depth: 1-ft contours and drop-off shading, read from the DNR's depth surface ----------
+  /* ---------- depth drawing: colors, 1-ft contours and drop-off shading, all read from the DNR's depth surface ----------
      The DNR publishes a continuous depth raster for every mapped lake (it is what tap-to-read uses). Its map service only
      hands it out as a picture, but that picture is a plain gray ramp: white at the surface, darker with depth, about 0.41 ft
-     per gray level, clipped near 105 ft. Each tile downloads that picture, turns gray back into feet, smooths it, then draws
-     contour lines every foot (marching squares) and tints steep bottom. It is the same survey read more finely: lines between
-     the DNR's 5-ft contours are estimated, not measured. */
+     per gray level, clipped near 105 ft. Each tile downloads that picture once and three layers read it:
+       - depth colors: one color per depth band (config.depthBands), the same on every lake, with soft shading of the bottom
+       - 1-ft contours: marching squares between the DNR's surveyed 5-ft lines (estimated, not measured)
+       - drop-off shading: how fast the bottom falls away
+     The DNR also serves a ready-made shaded picture, and the app used to show that for the colors. It is missing for about
+     one mapped lake in seven and its colors do not mean the same depth from lake to lake, so the app paints its own.
+
+     The work is done off the main thread by js/depth-worker.js (download, decode, smoothing, pixels, line segments), so a
+     screenful of new tiles cannot hold up a pan or a pinch; the page only copies finished pixels onto small canvases and
+     strokes the lines. Browsers that cannot run the worker do the same math on the page (js/depth-core.js), one tile at a
+     time with a breather in between. */
   let demK = 0.412, demChecked = false;
+  const TILE_N = 256, TILE_M = 6, TILE_G = TILE_N + 2 * TILE_M;   // cells per tile, margin cells around it, picture size
+  const RAMP_LUT = FNDepth.buildLut(C.depthBands);
   function calibrateDem(latlng, gray) {
     const p = new URLSearchParams({ geometry: `${latlng.lng},${latlng.lat}`, geometryType: 'esriGeometryPoint', sr: '4326', layers: 'all:3', tolerance: '1', mapExtent: `${latlng.lng - 0.01},${latlng.lat - 0.01},${latlng.lng + 0.01},${latlng.lat + 0.01}`, imageDisplay: '400,400,96', returnGeometry: 'false', f: 'json' });
     fetch(`${C.gis.bathy}/identify?${p}`).then(r => r.json()).then(j => {
@@ -77,47 +87,15 @@ FN.map = (() => {
       if (k > 0.37 && k < 0.455 && Math.abs(k - demK) > 0.006) { demK = k; gridCache.clear(); for (const key of ['fine', 'slope', 'relief']) if (overlays[key] && map.hasLayer(overlays[key])) overlays[key].redraw(); }
     }).catch(() => { /* keep the built-in scale */ });
   }
-  /* One decode and one smoothing per downloaded depth picture, shared by the depth colors, the 1-ft lines and the drop-off
-     shading (all three ask for the same picture). The smoothing removes the 0.4-ft gray steps: a 3-cell mean across, then
-     down, twice, that never reaches over the shoreline. */
-  const gridCache = new Map();
-  function demGrid(img, o) {
-    const { M, G, origin } = o, key = img.src;
-    let g = gridCache.get(key);
-    if (g) return g;
-    const tmp = document.createElement('canvas'); tmp.width = tmp.height = G;
-    const tctx = tmp.getContext('2d', { willReadFrequently: true }); tctx.drawImage(img, 0, 0, G, G);
-    const px = tctx.getImageData(0, 0, G, G).data;
-    const raw = new Float32Array(G * G), ok = new Uint8Array(G * G);
-    let any = false, deepest = 255, deepIdx = -1;
-    for (let i = 0, p = 0; i < G * G; i++, p += 4) {
-      if (px[p + 3] > 200 && px[p] > 1) { ok[i] = 1; raw[i] = (255 - px[p]) * demK; any = true; if (px[p] < deepest) { deepest = px[p]; deepIdx = i; } }
-    }
-    g = { any, ok, z: raw };
-    if (any) {
-      if (!demChecked && deepIdx >= 0 && deepest < 215) {   // check the gray-to-feet scale once per session against a real depth reading
-        demChecked = true;
-        const mx = origin.x + ((deepIdx % G) + 0.5 - M) * origin.mpp, my = origin.y - (Math.floor(deepIdx / G) + 0.5 - M) * origin.mpp;
-        calibrateDem(L.CRS.EPSG3857.unproject(L.point(mx, my)), deepest);
-      }
-      const pass = (src, step) => {
-        const out = new Float32Array(G * G), last = G * G - G;
-        for (let i = 0; i < G * G; i++) {
-          if (!ok[i]) continue;
-          let v = src[i], n = 1;
-          if (step === 1 ? i % G > 0 : i >= G) { const j = i - step; if (ok[j]) { v += src[j]; n++; } }
-          if (step === 1 ? i % G < G - 1 : i < last) { const j = i + step; if (ok[j]) { v += src[j]; n++; } }
-          out[i] = v / n;
-        }
-        return out;
-      };
-      g.z = pass(pass(pass(pass(raw, 1), G), 1), G);
-    }
-    gridCache.set(key, g);
-    if (gridCache.size > 18) gridCache.delete(gridCache.keys().next().value);
-    return g;
+  // Check the gray-to-feet scale once per session against a real depth reading at the deepest cell seen
+  function checkScale(r, o) {
+    if (demChecked || !(r.deepIdx >= 0) || !(r.deepest < 215)) return;
+    demChecked = true;
+    const mx = o.origin.x + ((r.deepIdx % o.G) + 0.5 - o.M) * o.origin.mpp, my = o.origin.y - (Math.floor(r.deepIdx / o.G) + 0.5 - o.M) * o.origin.mpp;
+    calibrateDem(L.CRS.EPSG3857.unproject(L.point(mx, my)), r.deepest);
   }
-  /* Tiles are drawn one after another with a breather in between, so a screenful of new tiles never freezes a pan or pinch */
+
+  /* Page-side fallback: tiles are worked on one after another with a breather in between */
   const jobs = []; let jobsRunning = false;
   function runJobs() {
     const t = performance.now();
@@ -125,153 +103,128 @@ FN.map = (() => {
     if (jobs.length) setTimeout(runJobs, 0); else jobsRunning = false;
   }
   function later(fn) { jobs.push(fn); if (!jobsRunning) { jobsRunning = true; setTimeout(runJobs, 0); } }
-
-  function drawFine(canvas, img, o) {
-    const { N, M, G, dpr, size, groundM, mode } = o;
-    const { any, ok, z } = demGrid(img, o);
-    if (!any) return;
-    const ctx = canvas.getContext('2d');
-    const sc = size * dpr / N;
-    const lo = settings.depthMin || 0, hi = settings.depthMax >= 999 ? 1e9 : settings.depthMax;
-
-    // ---- drop-off shading: how fast the bottom falls away (yellow = a break, red = a sharp drop) ----
-    if (mode === 'slope') {
-      const im = new ImageData(N, N), out = im.data;
-      for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
-        const gx = x + M, gy = y + M, i = gy * G + gx;
-        if (!ok[i] || !ok[i - 1] || !ok[i + 1] || !ok[i - G] || !ok[i + G] || z[i] < lo || z[i] > hi) continue;
-        const dzx = (z[i + 1] - z[i - 1]) / 2, dzy = (z[i + G] - z[i - G]) / 2;
-        const slope = Math.sqrt(dzx * dzx + dzy * dzy) * 0.3048 / groundM;   // rise over run
-        if (slope < 0.025) continue;
-        const t = Math.min(1, (slope - 0.025) / 0.11), q = (y * N + x) * 4;
-        out[q] = 255; out[q + 1] = Math.round(220 - 150 * t); out[q + 2] = Math.round(40 + 10 * t); out[q + 3] = Math.round(255 * (0.30 + 0.42 * t));
-      }
-      const sh = document.createElement('canvas'); sh.width = sh.height = N; sh.getContext('2d').putImageData(im, 0, 0);
-      ctx.imageSmoothingEnabled = true; ctx.drawImage(sh, 0, 0, N, N, 0, 0, size * dpr, size * dpr);
-      return;
-    }
-
-    // ---- 1-ft contours (marching squares with linear interpolation, so the lines are smooth at any zoom) ----
-    {
-      const minor = new Path2D(), major = new Path2D();
-      const X = gx => (gx - M) * sc, Y = gy => (gy - M) * sc;
-      for (let gy = M - 1; gy < M + N; gy++) for (let gx = M - 1; gx < M + N; gx++) {
-        const i = gy * G + gx;
-        if (!ok[i] || !ok[i + 1] || !ok[i + G] || !ok[i + G + 1]) continue;
-        const a = z[i], b = z[i + 1], c = z[i + G + 1], d = z[i + G];           // corners: top-left, top-right, bottom-right, bottom-left
-        const mn = Math.min(a, b, c, d), mx = Math.max(a, b, c, d);
-        const crowded = mx - mn > 0.62;   // on a steep bank the 1-ft lines would pile into a solid band: leave that to the 5-ft lines
-        for (let L1 = Math.max(1, Math.ceil(mn)); L1 <= mx; L1++) {
-          if (L1 === mn && L1 === mx) continue;
-          if (L1 < lo || L1 > hi) continue;
-          if (crowded && L1 % 5 !== 0) continue;
-          const pts = [];
-          if ((a < L1) !== (b < L1)) pts.push(X(gx + (L1 - a) / (b - a)), Y(gy));
-          if ((b < L1) !== (c < L1)) pts.push(X(gx + 1), Y(gy + (L1 - b) / (c - b)));
-          if ((d < L1) !== (c < L1)) pts.push(X(gx + (L1 - d) / (c - d)), Y(gy + 1));
-          if ((a < L1) !== (d < L1)) pts.push(X(gx), Y(gy + (L1 - a) / (d - a)));
-          const path = L1 % 5 === 0 ? major : minor;
-          for (let k = 0; k + 3 < pts.length; k += 4) { path.moveTo(pts[k], pts[k + 1]); path.lineTo(pts[k + 2], pts[k + 3]); }
+  const gridCache = new Map();   // "url|scale" -> decoded grid, shared by the layers of one tile
+  function tileOnPage(url, want, o) {
+    return new Promise(resolve => {
+      const key = url + '|' + demK, finish = g => {
+        const r = { any: g.any, deepest: g.deepest, deepIdx: g.deepIdx };
+        if (g.any) {
+          if (want === 'fill') r.rgba = FNDepth.fill(g, o);
+          else if (want === 'slope') r.rgba = FNDepth.slope(g, o);
+          else { const l = FNDepth.lines(g, o); r.minor = l.minor; r.major = l.major; }
         }
-      }
-      ctx.lineCap = 'round';
-      ctx.strokeStyle = 'rgba(4,20,31,.35)'; ctx.lineWidth = 2.2 * dpr; ctx.stroke(minor);       // faint dark casing keeps the lines readable on pale shallows
-      ctx.strokeStyle = 'rgba(255,255,255,.62)'; ctx.lineWidth = 0.9 * dpr; ctx.stroke(minor);
-      if (!settings.contours) { ctx.strokeStyle = 'rgba(4,20,31,.45)'; ctx.lineWidth = 3 * dpr; ctx.stroke(major); ctx.strokeStyle = 'rgba(255,255,255,.9)'; ctx.lineWidth = 1.4 * dpr; ctx.stroke(major); }   // the DNR's own 5-ft lines normally cover these
-    }
+        resolve(r);
+      };
+      const hit = gridCache.get(key);
+      if (hit) { later(() => finish(hit)); return; }
+      const img = new Image(); img.crossOrigin = 'anonymous';
+      img.onload = () => later(() => {
+        try {
+          let g = gridCache.get(key);
+          if (!g) {
+            const tmp = document.createElement('canvas'); tmp.width = tmp.height = o.G;
+            const tctx = tmp.getContext('2d', { willReadFrequently: true }); tctx.drawImage(img, 0, 0, o.G, o.G);
+            g = FNDepth.grid(tctx.getImageData(0, 0, o.G, o.G).data, o.G, demK);
+            gridCache.set(key, g);
+            if (gridCache.size > 18) gridCache.delete(gridCache.keys().next().value);
+          }
+          finish(g);
+        } catch (e) { resolve({ any: false }); }
+      });
+      img.onerror = () => resolve({ any: false });
+      img.src = url;
+    });
   }
-  // Two instances share this class: 'lines' sits under the DNR contours, 'slope' is laid over everything so the color reads on top of the lines
-  const FineDepth = L.GridLayer.extend({
-    options: { tileSize: 512, minZoom: 12, updateWhenIdle: true, updateWhenZooming: false, keepBuffer: 1, className: 'fn-fine', zIndex: 3, mode: 'lines' },
+
+  /* The worker: one background thread for every depth tile. If it cannot start, or keeps failing where the page succeeds,
+     the page takes over for the rest of the session. */
+  let worker = null, workerOff = false, workerSeq = 0, workerFails = 0;
+  const waiting = new Map();   // request id -> { resolve, url, want, o }
+  function startWorker() {
+    if (worker || workerOff) return worker;
+    // (?noworker in the address forces the page-side path, for comparing the two on a phone)
+    if (typeof Worker === 'undefined' || typeof OffscreenCanvas === 'undefined' || typeof createImageBitmap === 'undefined' || /[?&]noworker\b/.test(location.search)) { workerOff = true; return null; }
+    try {
+      worker = new Worker(`js/depth-worker.js?v=${C.version}`);
+      worker.postMessage({ lut: RAMP_LUT });
+      worker.onmessage = e => {
+        const m = e.data, w = waiting.get(m.id);
+        if (!w) return;
+        waiting.delete(m.id);
+        if (!m.error) { workerFails = 0; w.resolve(m); return; }
+        // The worker could not make this tile: let the page try. If the page can and the worker repeatedly cannot, retire the worker.
+        tileOnPage(w.url, w.want, w.o).then(r => { if (r.any && ++workerFails >= 3) stopWorker(); w.resolve(r); });
+      };
+      worker.onerror = () => stopWorker();
+    } catch (e) { worker = null; workerOff = true; }
+    return worker;
+  }
+  function stopWorker() {
+    workerOff = true;
+    if (worker) { try { worker.terminate(); } catch (e) { /* already gone */ } worker = null; }
+    for (const [id, w] of waiting) { waiting.delete(id); tileOnPage(w.url, w.want, w.o).then(w.resolve); }
+  }
+  // One tile's depth product: want = 'fill' | 'slope' (pixels in r.rgba) or 'lines' (segments in r.minor / r.major)
+  function depthTile(coords, layer, want) {
+    const b = layer._tileCoordsToBounds(coords);
+    const sw = L.CRS.EPSG3857.project(b.getSouthWest()), ne = L.CRS.EPSG3857.project(b.getNorthEast());
+    const N = TILE_N, M = TILE_M, G = TILE_G, mpp = (ne.x - sw.x) / N, pad = mpp * M;
+    const q = new URLSearchParams({ bbox: `${sw.x - pad},${sw.y - pad},${ne.x + pad},${ne.y + pad}`, bboxSR: '3857', imageSR: '3857', size: `${G},${G}`, format: 'png32', transparent: 'true', layers: 'show:3', f: 'image' });
+    const url = `${C.gis.bathy}/export?${q.toString()}`;
+    const o = { N, M, G, groundM: mpp * Math.cos(b.getCenter().lat * Math.PI / 180), lo: settings.depthMin || 0, hi: settings.depthMax >= 999 ? 1e9 : settings.depthMax, lut: RAMP_LUT, origin: { x: sw.x, y: ne.y, mpp } };
+    const w = startWorker();
+    const p = w ? new Promise(resolve => {
+      const id = ++workerSeq;
+      waiting.set(id, { resolve, url, want, o });
+      w.postMessage({ id, url, want, k: demK, N, M, G, groundM: o.groundM, lo: o.lo, hi: o.hi });
+    }) : tileOnPage(url, want, o);
+    return p.then(r => { checkScale(r, o); return r; });
+  }
+
+  /* Depth colors and drop-off shading: finished pixels copied onto a canvas exactly the size of the grid, which the browser
+     stretches smoothly on screen. A quarter-megabyte per tile instead of four on a retina phone. */
+  const DepthPixels = L.GridLayer.extend({
+    options: { tileSize: 512, minZoom: 9, updateWhenIdle: true, updateWhenZooming: false, keepBuffer: 2, className: 'fn-fill', zIndex: 2, want: 'fill' },
+    createTile(coords, done) {
+      const canvas = L.DomUtil.create('canvas', 'leaflet-tile');
+      canvas.width = canvas.height = TILE_N;
+      depthTile(coords, this, this.options.want).then(r => {
+        if (r.rgba && canvas.parentNode) canvas.getContext('2d').putImageData(new ImageData(r.rgba, TILE_N, TILE_N), 0, 0);
+        else canvas.width = canvas.height = 1;   // no water here: keep the tile, drop its memory
+        done(null, canvas);
+      }).catch(() => done(null, canvas));
+      return canvas;
+    }
+  });
+  /* 1-ft contours: the segments arrive ready-made; the page only strokes them, at full screen sharpness */
+  const DepthLines = L.GridLayer.extend({
+    options: { tileSize: 512, minZoom: 15, updateWhenIdle: true, updateWhenZooming: false, keepBuffer: 1, className: 'fn-fine', zIndex: 3 },
     createTile(coords, done) {
       const canvas = L.DomUtil.create('canvas', 'leaflet-tile');
       const size = this.getTileSize().x, dpr = Math.min(2, window.devicePixelRatio || 1);
       canvas.width = canvas.height = size * dpr;
-      const mode = this.options.mode;
-      const N = 256, M = 6, G = N + 2 * M;
-      const b = this._tileCoordsToBounds(coords);
-      const sw = L.CRS.EPSG3857.project(b.getSouthWest()), ne = L.CRS.EPSG3857.project(b.getNorthEast());
-      const mpp = (ne.x - sw.x) / N, pad = mpp * M;
-      const q = new URLSearchParams({ bbox: `${sw.x - pad},${sw.y - pad},${ne.x + pad},${ne.y + pad}`, bboxSR: '3857', imageSR: '3857', size: `${G},${G}`, format: 'png32', transparent: 'true', layers: 'show:3', f: 'image' });
-      const img = new Image(); img.crossOrigin = 'anonymous';
-      img.onload = () => later(() => {
-        if (canvas.parentNode) { try { drawFine(canvas, img, { N, M, G, dpr, size, mode, groundM: mpp * Math.cos(b.getCenter().lat * Math.PI / 180), origin: { x: sw.x, y: ne.y, mpp } }); } catch (e) { /* leave the tile empty */ } }
-        done(null, canvas);
-      });
-      img.onerror = () => done(null, canvas);
-      img.src = `${C.gis.bathy}/export?${q.toString()}`;
+      depthTile(coords, this, 'lines').then(r => {
+        if (!r.minor || !canvas.parentNode || !(r.minor.length + r.major.length)) { canvas.width = canvas.height = 1; done(null, canvas); return; }   // nothing to draw: drop the 4 MB a full-size canvas would hold
+        later(() => {
+          if (canvas.parentNode) {
+            const sc = size * dpr / TILE_N, ctx = canvas.getContext('2d');
+            const path = a => { const p = new Path2D(); for (let i = 0; i + 3 < a.length; i += 4) { p.moveTo(a[i] * sc, a[i + 1] * sc); p.lineTo(a[i + 2] * sc, a[i + 3] * sc); } return p; };
+            const minor = path(r.minor);
+            ctx.lineCap = 'round';
+            ctx.strokeStyle = 'rgba(4,20,31,.35)'; ctx.lineWidth = 2.2 * dpr; ctx.stroke(minor);       // faint dark casing keeps the lines readable on pale shallows
+            ctx.strokeStyle = 'rgba(255,255,255,.62)'; ctx.lineWidth = 0.9 * dpr; ctx.stroke(minor);
+            if (!settings.contours) { const major = path(r.major); ctx.strokeStyle = 'rgba(4,20,31,.45)'; ctx.lineWidth = 3 * dpr; ctx.stroke(major); ctx.strokeStyle = 'rgba(255,255,255,.9)'; ctx.lineWidth = 1.4 * dpr; ctx.stroke(major); }   // the DNR's own 5-ft lines normally cover these
+          }
+          done(null, canvas);
+        });
+      }).catch(() => done(null, canvas));
       return canvas;
     }
   });
 
-  /* ---------- depth colors: one color per depth, the same on every lake ----------
-     The DNR also serves a ready-made shaded picture of its lakes, and the app used to show that. It has two problems: it is
-     simply missing for about one mapped lake in seven (Gull, Cass, Otter Tail, Washington in Meeker County...), and its colors
-     do not mean the same depth from one lake to the next. So the app paints the picture itself from the depth surface: the
-     fill color of the depth band (config.depthBands, the same list the depth key shows) plus soft shading of the bottom's
-     shape. With a depth range highlighted, water outside the range is dimmed. */
-  const RAMP_LUT = (() => {   // color for every tenth of a foot, with a short blend where two bands meet
-    const bands = C.depthBands, n = 1100, lut = new Uint8Array(n * 3), blend = 0.4;
-    const mix = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
-    for (let i = 0; i < n; i++) {
-      const ft = i / 10;
-      let k = 0; while (k + 1 < bands.length && bands[k].max <= ft) k++;
-      const lo = k ? bands[k - 1].max : 0, hi = bands[k].max;
-      let c = bands[k].fill;
-      if (k + 1 < bands.length && hi - ft < blend) c = mix(c, bands[k + 1].fill, 0.5 - (hi - ft) / (2 * blend));
-      else if (k && ft - lo < blend) c = mix(bands[k - 1].fill, c, 0.5 + (ft - lo) / (2 * blend));
-      lut[i * 3] = c[0]; lut[i * 3 + 1] = c[1]; lut[i * 3 + 2] = c[2];
-    }
-    return lut;
-  })();
-  function drawFill(canvas, img, o) {
-    const { N, M, G, groundM } = o;
-    const { any, ok, z } = demGrid(img, o);
-    if (!any) return;
-    const lo = settings.depthMin || 0, hi = settings.depthMax >= 999 ? 1e9 : settings.depthMax;
-    const im = new ImageData(N, N), out = im.data;
-    const ve = 7 * 0.3048 / groundM;   // feet of depth per cell, as a slope, exaggerated so gentle lake bottoms still show their shape
-    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
-      const i = (y + M) * G + x + M; if (!ok[i]) continue;
-      // Light from the northwest: bottom that falls away toward the southeast sits in shade
-      const zl = ok[i - 1] ? z[i - 1] : z[i], zr = ok[i + 1] ? z[i + 1] : z[i], zu = ok[i - G] ? z[i - G] : z[i], zd = ok[i + G] ? z[i + G] : z[i];
-      const gx = (zl - zr) / 2 * ve, gy = (zd - zu) / 2 * ve;          // slope of the bottom's height toward the east and the north
-      const lit = (1 + 0.707 * (gx - gy)) / Math.sqrt(1 + gx * gx + gy * gy);
-      const f = Math.max(0.74, Math.min(1.14, 0.5 + 0.5 * lit));
-      const k = Math.min(1099, Math.max(0, Math.round(z[i] * 10))) * 3, q = (y * N + x) * 4;
-      if (z[i] < lo || z[i] > hi) {   // outside the highlighted range: a dim blue-gray, so the chosen depths stand out
-        const g = (RAMP_LUT[k] * 0.3 + RAMP_LUT[k + 1] * 0.59 + RAMP_LUT[k + 2] * 0.11) * f;
-        out[q] = 18 + g * 0.16; out[q + 1] = 30 + g * 0.18; out[q + 2] = 46 + g * 0.2; out[q + 3] = 205;
-      } else { out[q] = Math.min(255, RAMP_LUT[k] * f); out[q + 1] = Math.min(255, RAMP_LUT[k + 1] * f); out[q + 2] = Math.min(255, RAMP_LUT[k + 2] * f); out[q + 3] = 255; }
-    }
-    canvas.getContext('2d').putImageData(im, 0, 0);   // the tile's canvas is exactly the grid; the browser stretches it smoothly on screen
-  }
-  const DepthFill = L.GridLayer.extend({
-    options: { tileSize: 512, minZoom: 9, updateWhenIdle: true, updateWhenZooming: false, keepBuffer: 2, className: 'fn-relief', zIndex: 2, attribution: 'Depth data © MN DNR' },
-    createTile(coords, done) {
-      const canvas = L.DomUtil.create('canvas', 'leaflet-tile');
-      const N = 256, M = 6, G = N + 2 * M;
-      canvas.width = canvas.height = N;   // a small canvas per tile: a quarter-megabyte each instead of four, which matters on phones
-      const b = this._tileCoordsToBounds(coords);
-      // The same request the 1-ft contours and the drop-off shading make, so the picture is downloaded and decoded once
-      const sw = L.CRS.EPSG3857.project(b.getSouthWest()), ne = L.CRS.EPSG3857.project(b.getNorthEast());
-      const mpp = (ne.x - sw.x) / N, pad = mpp * M;
-      const q = new URLSearchParams({ bbox: `${sw.x - pad},${sw.y - pad},${ne.x + pad},${ne.y + pad}`, bboxSR: '3857', imageSR: '3857', size: `${G},${G}`, format: 'png32', transparent: 'true', layers: 'show:3', f: 'image' });
-      const img = new Image(); img.crossOrigin = 'anonymous';
-      img.onload = () => later(() => {
-        if (canvas.parentNode) { try { drawFill(canvas, img, { N, M, G, groundM: mpp * Math.cos(b.getCenter().lat * Math.PI / 180), origin: { x: sw.x, y: ne.y, mpp } }); } catch (e) { /* leave the tile empty */ } }
-        done(null, canvas);
-      });
-      img.onerror = () => done(null, canvas);
-      img.src = `${C.gis.bathy}/export?${q.toString()}`;
-      return canvas;
-    }
-  });
-
-  const sls = (rgba, width) => ({ type: 'esriSLS', style: 'esriSLSSolid', color: rgba, width });
   /* ---------- the few lakes with no depth surface ----------
      Nineteen lakes (Kitchi, Marion in Otter Tail County, Alice, Rabbit...) have the DNR's shaded picture but no depth surface,
-     so DepthFill has nothing to paint from. data/state-shade.json (tools/build_state_shade.py) holds their outlines; inside
+     so the app has nothing to paint from. data/state-shade.json (tools/build_state_shade.py) holds their outlines; inside
      them this layer shows the DNR's picture, as the whole map used to. Its colors are the DNR's, not the depth key's. Tiles
      that touch none of those lakes make no request. */
   let borrowed = null;   // [{ w, s, e, n, rings: [Float64Array of web-mercator x,y pairs] }]
@@ -296,14 +249,15 @@ FN.map = (() => {
     }).catch(() => { /* those lakes stay uncolored until the next visit */ });
   }
   const StateShade = L.GridLayer.extend({
-    options: { tileSize: 512, minZoom: 9, updateWhenIdle: true, updateWhenZooming: false, keepBuffer: 2, className: 'fn-relief', zIndex: 1 },
+    options: { tileSize: 512, minZoom: 9, updateWhenIdle: true, updateWhenZooming: false, keepBuffer: 2, className: 'fn-state', zIndex: 1 },
     createTile(coords, done) {
       const canvas = L.DomUtil.create('canvas', 'leaflet-tile');
       const size = this.getTileSize().x;
-      canvas.width = canvas.height = size;
+      canvas.width = canvas.height = 1;   // almost every tile is empty: no memory, no filter
       const b = this._tileCoordsToBounds(coords);
       const lakes = borrowed ? borrowed.filter(g => g.e > b.getWest() && g.w < b.getEast() && g.n > b.getSouth() && g.s < b.getNorth()) : [];
       if (!lakes.length) { setTimeout(() => done(null, canvas), 0); return canvas; }
+      canvas.width = canvas.height = size; canvas.classList.add('fn-relief');   // the DNR's picture gets the deepening filter the app's own colors have built in
       const sw = L.CRS.EPSG3857.project(b.getSouthWest()), ne = L.CRS.EPSG3857.project(b.getNorthEast());
       const mpp = (ne.x - sw.x) / size;
       const q = new URLSearchParams({ bbox: `${sw.x},${sw.y},${ne.x},${ne.y}`, bboxSR: '3857', imageSR: '3857', size: `${size},${size}`, format: 'png32', noData: '255', noDataInterpretation: 'esriNoDataMatchAll', f: 'image' });
@@ -333,6 +287,7 @@ FN.map = (() => {
     }
   });
 
+  const sls = (rgba, width) => ({ type: 'esriSLS', style: 'esriSLSSolid', color: rgba, width });
   const mapLayer = id => ({ type: 'mapLayer', mapLayerId: id });
 
   function depthDef() {
@@ -443,11 +398,12 @@ FN.map = (() => {
     base.street = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap contributors' });
     base.dark = L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', { maxZoom: 19, subdomains: 'abcd', attribution: '© OpenStreetMap, © CARTO' });
 
-    overlays.relief = new DepthFill({ opacity: settings.opacity });
+    // The colors are small downloads worked on off the main thread, so they start loading while the map is still being dragged
+    overlays.relief = new DepthPixels({ want: 'fill', opacity: settings.opacity, updateWhenIdle: false, updateInterval: 160, attribution: 'Depth data © MN DNR' });
     overlays.state = new StateShade({ opacity: settings.opacity });
     overlays.contours = new DynamicLayer(C.gis.bathy, { zIndex: 5, minZoom: C.map.contourMinZoom, opacity: 1, renderScale: 1.5, params: z => ({ dynamicLayers: contourLayers(z) }) });
-    overlays.fine = new FineDepth({ mode: 'lines', zIndex: 3, minZoom: 15 });
-    overlays.slope = new FineDepth({ mode: 'slope', zIndex: 6, minZoom: 12, className: 'fn-slope' });
+    overlays.fine = new DepthLines();
+    overlays.slope = new DepthPixels({ want: 'slope', zIndex: 6, minZoom: 12, keepBuffer: 1, className: 'fn-slope' });
     overlays.outlines = new DynamicLayer(C.gis.bathy, {
       zIndex: 4, minZoom: 8, maxZoom: C.map.contourMinZoom - 1, renderScale: 1, format: 'png8',
       params: { dynamicLayers: [{ id: 21, source: mapLayer(1), drawingInfo: { renderer: { type: 'simple', symbol: { type: 'esriSFS', style: 'esriSFSSolid', color: [111, 179, 236, 70], outline: sls([200, 230, 255, 220], 1) } } } }] }
@@ -783,5 +739,5 @@ FN.map = (() => {
   const getMap = () => map;
   const getSettings = () => settings;
 
-  return { init, update, showLake, showAccess, showStructure, openStructure, demScale: () => demK, flyTo, locate, popup, onTap, onZoom, onHold, onLabel, getMap, getSettings, DEFAULTS, renderPins, openPin, setPlaceMode, closePopups, utmToLatLng, nearestLakeName };
+  return { init, update, showLake, showAccess, showStructure, openStructure, demScale: () => demK, depthThread: () => (worker ? 'worker' : 'page'), flyTo, locate, popup, onTap, onZoom, onHold, onLabel, getMap, getSettings, DEFAULTS, renderPins, openPin, setPlaceMode, closePopups, utmToLatLng, nearestLakeName };
 })();

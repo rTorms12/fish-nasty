@@ -146,6 +146,8 @@ js/weather.js         Open-Meteo
 js/solunar.js         sun / moon / solunar periods
 js/forecast.js        bite score model
 js/map.js             Leaflet map, DNR depth layers, tap-to-depth
+js/depth-core.js      depth math (gray picture to feet, colors, contours, drop-offs), no DOM
+js/depth-worker.js    runs depth-core on a background thread for the map tiles
 js/ui.js              rendering
 js/app.js             state, events, loading, bottom sheet, sync
 js/views.js           account, catch log, buddies, lake finder views
@@ -172,7 +174,7 @@ The DNR's contours come in 5-ft steps (10 ft on some lakes) and most were traced
 - **Drop-off shading** (off by default). The same surface, colored by how fast the bottom falls: yellow for a break, red for a sharp drop, drawn above the contour lines.
 - **Aerial basemap.** Minnesota's own air photos (MnGeo WMS): statewide flights from 2015 to 2025, selectable by year because water clarity and glare differ between flights, plus a "Sharpest" option that lays county flights on top. With Depth shading switched off, clear lakes show sandbars, weed edges and reefs directly.
 
-- **One color per depth, on every lake.** The DNR serves a ready-made shaded picture of its lakes, and the app used to show it. That picture is missing for 267 mapped lakes (Gull, Cass, Otter Tail, Washington in Meeker County...) and its colors do not mean the same depth from lake to lake. `DepthFill` in `js/map.js` now paints the fill itself from the gray depth picture the 1-ft contours use: the `fill` color of the depth band in `config.depthBands`, plus soft shading of the bottom's shape. The depth key shows the same colors; tapping a row highlights that depth and dims the rest (it sets the same depth range as the Layers panel). The fill, the 1-ft contours and the drop-off shading share one download and one decode per tile (`demGrid`). Each fill tile is a 256-cell grid on a 256-pixel canvas that the browser stretches, and tiles are drawn one at a time with a pause between them (`later`), so a screenful of new tiles does not freeze a pan on a phone. Nineteen lakes have the DNR's picture but no depth surface; `tools/build_state_shade.py` (about 10 minutes) lists them in `data/state-shade.json` and `StateShade` shows the DNR's picture inside their outlines only. Another 84 outlines have neither and stay uncolored.
+- **One color per depth, on every lake.** The DNR serves a ready-made shaded picture of its lakes, and the app used to show it. That picture is missing for 267 mapped lakes (Gull, Cass, Otter Tail, Washington in Meeker County...) and its colors do not mean the same depth from lake to lake. `DepthPixels` in `js/map.js` now paints the fill itself from the gray depth picture the 1-ft contours use: the `fill` color of the depth band in `config.depthBands`, plus soft shading of the bottom's shape. The depth key shows the same colors; tapping a row highlights that depth and dims the rest (it sets the same depth range as the Layers panel). The fill, the 1-ft contours and the drop-off shading share one download and one decode per tile, and all of that work runs on a background thread (`js/depth-worker.js`; the math is in `js/depth-core.js`): download, decode, smoothing, coloring and contour tracing. The page only copies finished pixels onto small canvases (256 pixels, stretched by the browser) and strokes the contour segments, so a screenful of new tiles cannot hold up a pan or a pinch. Browsers that cannot run the worker do the same math on the page, one tile at a time with a pause between them; `?noworker` in the address forces that path for comparison. The band colors are deepened once in `config.js` (`shade`) instead of by a CSS filter on the layer, tiles with no water shrink to a 1-pixel canvas, and the color tiles start loading while the map is still being dragged. Nineteen lakes have the DNR's picture but no depth surface; `tools/build_state_shade.py` (about 10 minutes) lists them in `data/state-shade.json` and `StateShade` shows the DNR's picture inside their outlines only. Another 84 outlines have neither and stay uncolored.
 
 ## Public landings
 
@@ -190,7 +192,7 @@ Markers are kept at least 125 m apart (the more useful kind wins), limited per k
 
 ## Lake labels
 
-Each lake with a DNR page gets one chip on the map: a solid fish icon and the name in a dark see-through pill, and the whole chip is the tap target. The selected lake's chip turns bright blue and is always drawn, even zoomed out or with lake names switched off, so there is no separate selection marker. Lakes without a DNR page show a plain name. The depth shading is deepened with a CSS filter on its tile layer (`.fn-relief`); the depth key's swatches carry the same filter so they match.
+Each lake with a DNR page gets one chip on the map: a solid fish icon and the name in a dark see-through pill, and the whole chip is the tap target. The selected lake's chip turns bright blue and is always drawn, even zoomed out or with lake names switched off, so there is no separate selection marker. Lakes without a DNR page show a plain name. The depth colors are deepened once in `config.js` (`shade` on each depth band), and the depth key uses the same values.
 
 ## Navigation and the Back button
 

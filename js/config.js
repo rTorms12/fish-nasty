@@ -3,7 +3,7 @@ window.FN = window.FN || {};
 
 FN.config = {
   appName: 'Fish Nasty',
-  version: '1.20.2',
+  version: '1.21.0',
   tz: 'America/Chicago',
 
   // Minnesota DNR LakeFinder (public JSON/HTML endpoints, CORS enabled)
@@ -43,8 +43,8 @@ FN.config = {
     nameMinZoom: 11
   },
 
-  // Depth bands (feet). `fill` is the color the app paints on the lake for that depth, the same on every lake, and what the
-  // depth key shows. `color`/`rgb` are the contour lines drawn over it (light in the shallows, dark in the deep).
+  // Depth bands (feet). `fill` is the color designed for that depth, the same on every lake. The map and the depth key use
+  // `shade`, worked out from it at the bottom of this file. `color`/`rgb` are the contour lines drawn over it (light in the shallows, dark in the deep).
   depthBands: [
     { max: 5,   label: '0–5 ft',    color: '#dff1ff', rgb: [223, 241, 255], fill: [214, 228, 164] },
     { max: 10,  label: '5–10 ft',   color: '#a8d4f5', rgb: [168, 212, 245], fill: [160, 214, 160] },
@@ -126,3 +126,15 @@ FN.util = {
     return dirs[Math.round(deg / 45) % 8];
   }
 };
+
+/* The depth colors as drawn: `fill` deepened the way the old CSS filter on the map layer did it
+   (saturate 1.15, brightness .9, contrast 1.08). Doing it once here means the map needs no filter while you pan. */
+FN.config.depthBands.forEach(b => {
+  const [r, g, bl] = b.fill.map(v => v / 255), s = 1.15, cl = v => Math.max(0, Math.min(1, v));
+  const sat = [
+    cl((0.213 + 0.787 * s) * r + (0.715 - 0.715 * s) * g + (0.072 - 0.072 * s) * bl),
+    cl((0.213 - 0.213 * s) * r + (0.715 + 0.285 * s) * g + (0.072 - 0.072 * s) * bl),
+    cl((0.213 - 0.213 * s) * r + (0.715 - 0.715 * s) * g + (0.072 + 0.928 * s) * bl)
+  ];
+  b.shade = sat.map(v => Math.round(255 * cl((cl(v * 0.9) - 0.5) * 1.08 + 0.5)));
+});

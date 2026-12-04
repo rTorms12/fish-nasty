@@ -1,10 +1,10 @@
 /* Fish Nasty — service worker: offline app shell + cached data */
-const VERSION = 'fn-v1.20.2';
+const VERSION = 'fn-v1.21.0';
 const V = VERSION.replace('fn-v', '');
 const ver = u => `${u}?v=${V}`;           // index.html asks for these with the version on the end; cache them under that exact address
 const SHELL = [
   './', './index.html', './manifest.webmanifest', ver('./css/app.css'), ver('./data/state-shade.json'),
-  ...['config', 'species', 'dnr', 'weather', 'solunar', 'forecast', 'map', 'structure', 'ui', 'views', 'cloud', 'app'].map(n => ver(`./js/${n}.js`)),
+  ...['config', 'species', 'dnr', 'weather', 'solunar', 'forecast', 'depth-core', 'depth-worker', 'map', 'structure', 'ui', 'views', 'cloud', 'app'].map(n => ver(`./js/${n}.js`)),
   './icons/icon-192.png', './icons/apple-touch-icon.png', './icons/favicon-64.png',
   './img/species/walleye-sm.jpg', './img/species/northern-pike-sm.jpg', './img/species/crappie-sm.jpg', './img/species/largemouth-bass-sm.jpg', './img/species/smallmouth-bass-sm.jpg', './img/species/muskie-sm.jpg',
   'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css',
@@ -16,7 +16,7 @@ const DATA_HOSTS = ['maps.dnr.state.mn.us', 'api.open-meteo.com'];
 const DATA_CACHE = 'fn-data-v2';          // survives app updates: lake data does not change with the code
 const DATA_MAX = 400;                     // lake pages, surveys, stocking tables kept on the device
 const TILE_CACHE = 'fn-tiles-v1';
-const TILE_MAX = 600;                     // ~600 depth tiles ≈ 40-60 MB on the device
+const TILE_MAX = 900;                     // depth pictures are ~6 KB each and contour tiles ~50 KB: about 30-40 MB on the device
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(VERSION).then(c => Promise.allSettled(SHELL.map(u => c.add(u)))).then(() => self.skipWaiting()));
