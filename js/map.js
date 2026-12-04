@@ -610,17 +610,15 @@ FN.map = (() => {
     const placed = [];
     for (const l of cands) {
       const p = map.latLngToLayerPoint([l.lat, l.lon]);
-      const w0 = Math.min(215, l.name.length * pxW + (l.dow ? 48 : 16) + 18);
+      const w = Math.min(215, l.name.length * pxW + (l.dow ? 48 : 16));
       let hit = null;
-      for (const q of ramps) if (Math.abs(q.x - p.x) < w0 / 2 + 14 && Math.abs(q.y - p.y) < 30 && (!hit || Math.abs(q.y - p.y) < Math.abs(hit.y - p.y))) hit = q;
+      for (const q of ramps) if (Math.abs(q.x - p.x) < w / 2 + 14 && Math.abs(q.y - p.y) < 30 && (!hit || Math.abs(q.y - p.y) < Math.abs(hit.y - p.y))) hit = q;
       if (hit) p.y = hit.y >= p.y ? hit.y - 31 : hit.y + 31;
-      const w = Math.min(215, l.name.length * pxW + (l.dow ? 48 : 16) + (l.dow && landingDows.has(U.dowPrefix(l.dow)) ? 18 : 0));
       if (!l.current && placed.some(q => Math.abs(q.x - p.x) < (q.w + w) / 2 && Math.abs(q.y - p.y) < pxH)) continue;
       placed.push({ x: p.x, y: p.y, w });
       const badge = l.dow ? `<i class="bd">${FISH}</i>` : '';
-      const ramp = l.dow && landingDows.has(U.dowPrefix(l.dow)) ? `<i class="rp" title="Public landing">${BOAT}</i>` : '';
       const m = L.marker(hit ? map.layerPointToLatLng(p) : [l.lat, l.lon], {
-        icon: L.divIcon({ className: `lake-label ${size}${l.current ? ' current' : ''}${l.dow ? '' : ' nobadge'}`, html: `<div class="ll">${badge}<span>${U.esc(l.name)}</span>${ramp}</div>`, iconSize: [0, 0], iconAnchor: [0, 0] }),
+        icon: L.divIcon({ className: `lake-label ${size}${l.current ? ' current' : ''}${l.dow ? '' : ' nobadge'}`, html: `<div class="ll">${badge}<span>${U.esc(l.name)}</span></div>`, iconSize: [0, 0], iconAnchor: [0, 0] }),
         interactive: !!l.dow, keyboard: false, zIndexOffset: l.current ? 300 : -200, title: l.dow ? `${l.name} — tap for lake info` : l.name
       });
       if (l.dow) m.on('click', () => { for (const fn of listeners.label) fn(l); });
@@ -649,7 +647,7 @@ FN.map = (() => {
   const BOAT = '<svg viewBox="0 0 24 24"><path fill="currentColor" d="M2.5 14h19l-2.6 4.6a1.6 1.6 0 0 1-1.4.8H6.300a1.600 1.600 0 0 1-1.400-.8zM8 12.500V8.400c0-.5.400-.9.900-.9h3.900c.300 0 .600.150.750.400l2.850 4.600z"/></svg>';
   const CANOE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M2.5 12.500c3 3.400 16 3.400 19 0"/><path d="M8 6l8 12"/></svg>';
   const landingGroup = L.layerGroup();
-  let landings = null, landingDows = new Set(), lakeAccessIds = new Set();
+  let landings = null, lakeAccessIds = new Set();
   const landingIcon = (s, size, cur) => L.divIcon({ className: `ramp-pin ${size}${cur ? ' current' : ''}${/carry/i.test(s.launch || '') ? ' carry' : ''}`, html: `<div class="ramp">${/carry/i.test(s.launch || '') ? CANOE : BOAT}</div>`, iconSize: [0, 0], iconAnchor: [0, 0] });
   function landingPopup(s) {
     const facts = [s.launch, s.surface, s.ramps ? `${s.ramps} ramp${s.ramps === 1 ? '' : 's'}` : null, s.docks ? `${s.docks} dock${s.docks === 1 ? '' : 's'}` : null, s.trailerSpaces ? `${s.trailerSpaces} trailer spots` : null].filter(Boolean).join(' · ');
@@ -683,7 +681,7 @@ FN.map = (() => {
     renderLandings();
   }
   function loadLandings() {
-    FN.dnr.allAccess().then(list => { landings = list; landingDows = new Set(list.filter(s => s.dow).map(s => U.dowPrefix(s.dow))); renderLandings(); renderLabels(); }).catch(() => { /* offline: the open lake's own landings still show */ });
+    FN.dnr.allAccess().then(list => { landings = list; renderLandings(); renderLabels(); }).catch(() => { /* offline: the open lake's own landings still show */ });
   }
 
   function flyTo(lat, lon, zoom) {

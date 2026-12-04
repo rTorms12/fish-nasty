@@ -176,7 +176,7 @@ The DNR's contours come in 5-ft steps (10 ft on some lakes) and most were traced
 
 ## Public landings
 
-Every public water access the DNR lists (about 3,000) is loaded once, in two small requests kept on the device for a week, and drawn on the map as you browse: small dots from zoom 9, boat badges from zoom 11. Trailer launches are solid amber, carry-in accesses are outlined. Lake chips carry a small boat when the lake has a landing, and a chip that would sit on a landing slides just clear of it. Tapping a landing shows ramps, docks and trailer parking, with Lake info and Directions. "Public landings" in Layers turns them off; the open lake's own landings always show.
+Every public water access the DNR lists (about 3,000) is loaded once, in two small requests kept on the device for a week, and drawn on the map as you browse: small dots from zoom 9, boat badges from zoom 11. Trailer launches are solid amber, carry-in accesses are outlined. Lake chips show only the fish icon and the name; a chip that would sit on a landing slides just clear of it. Tapping a landing shows ramps, docks and trailer parking, with Lake info and Directions. "Public landings" in Layers turns them off; the open lake's own landings always show.
 
 ## Structure finder
 

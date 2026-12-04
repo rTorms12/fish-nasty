@@ -549,8 +549,6 @@ button.sv-card:active { transform: scale(.985); background: var(--panel-3); }
 .lake-label .ll .bd svg { width: 14px; height: 14px; color: #04141f; display: block; }
 .lake-label .ll span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 700; font-size: 13.5px; line-height: 1.2; color: #eef6fc; }
 .lake-label.sm .ll span { font-size: 12.5px; } .lake-label.lg .ll span { font-size: 15px; }
-.lake-label .ll .rp { display: flex; align-items: center; color: #ffb454; flex: none; margin-left: -2px; } .lake-label .ll .rp svg { width: 15px; height: 15px; display: block; }
-.lake-label.current .ll .rp { color: #7a4a00; }
 .lake-label.sm .ll { padding: 3px 9px 3px 3px; gap: 6px; } .lake-label.sm .ll .bd { width: 20px; height: 20px; } .lake-label.sm .ll .bd svg { width: 13px; height: 13px; }
 /* the selected lake */
 .lake-label.current .ll { background: #58d1ff; border-color: #fff; box-shadow: 0 0 0 4px rgba(88,209,255,.25), 0 3px 10px rgba(0,0,0,.45); }
