@@ -136,6 +136,7 @@ sw.js                 service worker: offline shell + cached DNR/weather data
 serve.command         double-click launcher for the Mac (runs serve.py)
 serve.py              local web server with no-cache headers
 tools/build_rankings.py  builds data/rankings.json (Top 20 lakes) from DNR surveys
+tools/build_shade_gaps.py  builds data/shade-gaps.json (lakes with no state depth shading)
 data/rankings.json    generated Top 20 rankings
 css/app.css           styles (dark, mobile-first; side panel on desktop)
 js/config.js          endpoints, depth bands, counties, helpers
@@ -170,6 +171,8 @@ The DNR's contours come in 5-ft steps (10 ft on some lakes) and most were traced
 - **1-ft contours** (zoom 15+, on by default). The DNR also publishes a continuous depth raster per lake. Its map service only serves it as a picture, but that picture is a plain gray ramp (white at the surface, about 0.41 ft per gray level, clipped near 105 ft). `FineDepth` in `js/map.js` downloads that picture per tile, turns gray back into feet (the scale is checked once per session against a real depth reading), smooths it, and draws a line every foot with marching squares. Lines are skipped where they would pile up on a steep bank. They are estimates between the surveyed contours, not new soundings.
 - **Drop-off shading** (off by default). The same surface, colored by how fast the bottom falls: yellow for a break, red for a sharp drop, drawn above the contour lines.
 - **Aerial basemap.** Minnesota's own air photos (MnGeo WMS): statewide flights from 2015 to 2025, selectable by year because water clarity and glare differ between flights, plus a "Sharpest" option that lays county flights on top. With Depth shading switched off, clear lakes show sandbars, weed edges and reefs directly.
+
+- **Depth colors for lakes the state left blank.** The DNR's shaded picture has no data for about one mapped lake in six (Lake Washington in Meeker County, Otter Tail, Shagawa and others), even though the depth surface for those lakes exists. `tools/build_shade_gaps.py` checks every lake outline against both services and writes the outlines of the blank ones to `data/shade-gaps.json`. `DepthFill` in `js/map.js` paints a color per depth band plus soft shading of the bottom inside those outlines, from the same gray depth picture the 1-ft contours use. Tiles that touch none of the listed lakes make no request. Rerun the script now and then: `python3 tools/build_shade_gaps.py` (about 10 minutes).
 
 ## Public landings
 
