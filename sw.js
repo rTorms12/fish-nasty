@@ -3,7 +3,7 @@ const VERSION = 'fn-v1.20.0';
 const V = VERSION.replace('fn-v', '');
 const ver = u => `${u}?v=${V}`;           // index.html asks for these with the version on the end; cache them under that exact address
 const SHELL = [
-  './', './index.html', './manifest.webmanifest', ver('./css/app.css'), ver('./data/shade-gaps.json'),
+  './', './index.html', './manifest.webmanifest', ver('./css/app.css'), ver('./data/state-shade.json'),
   ...['config', 'species', 'dnr', 'weather', 'solunar', 'forecast', 'map', 'structure', 'ui', 'views', 'cloud', 'app'].map(n => ver(`./js/${n}.js`)),
   './icons/icon-192.png', './icons/apple-touch-icon.png', './icons/favicon-64.png',
   './img/species/walleye-sm.jpg', './img/species/northern-pike-sm.jpg', './img/species/crappie-sm.jpg', './img/species/largemouth-bass-sm.jpg', './img/species/smallmouth-bass-sm.jpg', './img/species/muskie-sm.jpg',

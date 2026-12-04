@@ -43,17 +43,18 @@ FN.config = {
     nameMinZoom: 11
   },
 
-  // Depth bands (feet). Sequential single-hue ramp, shallow (light) -> deep (dark).
+  // Depth bands (feet). `fill` is the color the app paints on the lake for that depth, the same on every lake, and what the
+  // depth key shows. `color`/`rgb` are the contour lines drawn over it (light in the shallows, dark in the deep).
   depthBands: [
-    { max: 5,   label: '0–5 ft',    color: '#dff1ff', rgb: [223, 241, 255] },
-    { max: 10,  label: '5–10 ft',   color: '#a8d4f5', rgb: [168, 212, 245] },
-    { max: 15,  label: '10–15 ft',  color: '#6fb3ec', rgb: [111, 179, 236] },
-    { max: 20,  label: '15–20 ft',  color: '#3f8fdf', rgb: [63, 143, 223] },
-    { max: 30,  label: '20–30 ft',  color: '#2a6fc4', rgb: [42, 111, 196] },
-    { max: 40,  label: '30–40 ft',  color: '#1f54a3', rgb: [31, 84, 163] },
-    { max: 60,  label: '40–60 ft',  color: '#173f85', rgb: [23, 63, 133] },
-    { max: 100, label: '60–100 ft', color: '#102c66', rgb: [16, 44, 102] },
-    { max: 999, label: '100+ ft',   color: '#0a1b47', rgb: [10, 27, 71] }
+    { max: 5,   label: '0–5 ft',    color: '#dff1ff', rgb: [223, 241, 255], fill: [214, 228, 164] },
+    { max: 10,  label: '5–10 ft',   color: '#a8d4f5', rgb: [168, 212, 245], fill: [160, 214, 160] },
+    { max: 15,  label: '10–15 ft',  color: '#6fb3ec', rgb: [111, 179, 236], fill: [96, 198, 172] },
+    { max: 20,  label: '15–20 ft',  color: '#3f8fdf', rgb: [63, 143, 223],  fill: [38, 176, 196] },
+    { max: 30,  label: '20–30 ft',  color: '#2a6fc4', rgb: [42, 111, 196],  fill: [64, 146, 212] },
+    { max: 40,  label: '30–40 ft',  color: '#1f54a3', rgb: [31, 84, 163],   fill: [52, 118, 198] },
+    { max: 60,  label: '40–60 ft',  color: '#173f85', rgb: [23, 63, 133],   fill: [40, 90, 180] },
+    { max: 100, label: '60–100 ft', color: '#102c66', rgb: [16, 44, 102],   fill: [30, 60, 152] },
+    { max: 999, label: '100+ ft',   color: '#0a1b47', rgb: [10, 27, 71],    fill: [22, 32, 114] }
   ],
 
   counties: ['', 'Aitkin','Anoka','Becker','Beltrami','Benton','Big Stone','Blue Earth','Brown','Carlton','Carver','Cass','Chippewa','Chisago','Clay','Clearwater','Cook','Cottonwood','Crow Wing','Dakota','Dodge','Douglas','Faribault','Fillmore','Freeborn','Goodhue','Grant','Hennepin','Houston','Hubbard','Isanti','Itasca','Jackson','Kanabec','Kandiyohi','Kittson','Koochiching','Lac qui Parle','Lake','Lake of the Woods','Le Sueur','Lincoln','Lyon','McLeod','Mahnomen','Marshall','Martin','Meeker','Mille Lacs','Morrison','Mower','Murray','Nicollet','Nobles','Norman','Olmsted','Otter Tail','Pennington','Pine','Pipestone','Polk','Pope','Ramsey','Red Lake','Redwood','Renville','Rice','Rock','Roseau','St. Louis','Scott','Sherburne','Sibley','Stearns','Steele','Stevens','Swift','Todd','Traverse','Wabasha','Wadena','Waseca','Washington','Watonwan','Wilkin','Winona','Wright','Yellow Medicine'],

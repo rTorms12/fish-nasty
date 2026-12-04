@@ -74,7 +74,7 @@ FN.map = (() => {
       const v = a ? parseFloat(a['Stretch.Pixel Value'] != null ? a['Stretch.Pixel Value'] : a['Pixel Value']) : NaN;
       if (!isFinite(v)) return;
       const k = -v / (255 - gray);
-      if (k > 0.37 && k < 0.455 && Math.abs(k - demK) > 0.006) { demK = k; for (const key of ['fine', 'slope', 'fill']) if (overlays[key] && map.hasLayer(overlays[key])) overlays[key].redraw(); }
+      if (k > 0.37 && k < 0.455 && Math.abs(k - demK) > 0.006) { demK = k; for (const key of ['fine', 'slope', 'relief']) if (overlays[key] && map.hasLayer(overlays[key])) overlays[key].redraw(); }
     }).catch(() => { /* keep the built-in scale */ });
   }
   function drawFine(canvas, img, o) {
@@ -179,32 +179,109 @@ FN.map = (() => {
     }
   });
 
-  /* ---------- depth colors for the lakes the DNR's shaded picture leaves blank ----------
-     About one mapped lake in six has a depth surface but no shaded picture, so it showed as bare water with contour lines.
-     data/shade-gaps.json (tools/build_shade_gaps.py) lists those lakes with their outlines. Inside those outlines this layer
-     paints the same kind of picture from the depth surface: a color per depth band plus soft shading of the bottom's shape.
-     Tiles that touch none of the listed lakes make no request at all. */
-  const RAMP = [[0, 158, 190, 160], [5, 146, 192, 172], [10, 112, 190, 174], [15, 44, 180, 182], [20, 88, 150, 190], [30, 52, 118, 172], [40, 22, 92, 172], [50, 16, 52, 160], [60, 12, 22, 142], [80, 10, 6, 118]];
+  /* ---------- depth colors: one color per depth, the same on every lake ----------
+     The DNR also serves a ready-made shaded picture of its lakes, and the app used to show that. It has two problems: it is
+     simply missing for about one mapped lake in seven (Gull, Cass, Otter Tail, Washington in Meeker County...), and its colors
+     do not mean the same depth from one lake to the next. So the app paints the picture itself from the depth surface: the
+     fill color of the depth band (config.depthBands, the same list the depth key shows) plus soft shading of the bottom's
+     shape. With a depth range highlighted, water outside the range is dimmed. */
   const RAMP_LUT = (() => {   // color for every tenth of a foot, with a short blend where two bands meet
-    const n = 1100, lut = new Uint8Array(n * 3), blend = 0.5;
+    const bands = C.depthBands, n = 1100, lut = new Uint8Array(n * 3), blend = 0.4;
+    const mix = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
     for (let i = 0; i < n; i++) {
       const ft = i / 10;
-      let k = 0; while (k + 1 < RAMP.length && RAMP[k + 1][0] <= ft) k++;
-      let c = RAMP[k];
-      const up = RAMP[k + 1], dn = RAMP[k - 1];
-      const mix = (a, b, t) => [0, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, a[3] + (b[3] - a[3]) * t];
-      if (up && up[0] - ft < blend) c = mix(c, up, 0.5 - (up[0] - ft) / (2 * blend));
-      else if (dn && ft - c[0] < blend) c = mix(dn, c, 0.5 + (ft - c[0]) / (2 * blend));
-      lut[i * 3] = c[1]; lut[i * 3 + 1] = c[2]; lut[i * 3 + 2] = c[3];
+      let k = 0; while (k + 1 < bands.length && bands[k].max <= ft) k++;
+      const lo = k ? bands[k - 1].max : 0, hi = bands[k].max;
+      let c = bands[k].fill;
+      if (k + 1 < bands.length && hi - ft < blend) c = mix(c, bands[k + 1].fill, 0.5 - (hi - ft) / (2 * blend));
+      else if (k && ft - lo < blend) c = mix(bands[k - 1].fill, c, 0.5 + (ft - lo) / (2 * blend));
+      lut[i * 3] = c[0]; lut[i * 3 + 1] = c[1]; lut[i * 3 + 2] = c[2];
     }
     return lut;
   })();
-  let gaps = null;   // [{ w, s, e, n, rings: [Float64Array of web-mercator x,y pairs] }]
+  function drawFill(canvas, img, o) {
+    const { N, M, G, groundM } = o;
+    const tmp = document.createElement('canvas'); tmp.width = tmp.height = G;
+    const tctx = tmp.getContext('2d', { willReadFrequently: true }); tctx.drawImage(img, 0, 0, G, G);
+    const px = tctx.getImageData(0, 0, G, G).data;
+    const raw = new Float32Array(G * G), ok = new Uint8Array(G * G);
+    let any = false, deepest = 255, deepIdx = -1;
+    for (let i = 0, p = 0; i < G * G; i++, p += 4) if (px[p + 3] > 200 && px[p] > 1) { ok[i] = 1; raw[i] = (255 - px[p]) * demK; any = true; if (px[p] < deepest) { deepest = px[p]; deepIdx = i; } }
+    if (!any) return;
+    if (!demChecked && deepIdx >= 0 && deepest < 215) {   // check the gray-to-feet scale once per session against a real depth reading
+      demChecked = true;
+      const mx = o.origin.x + ((deepIdx % G) + 0.5 - M) * o.origin.mpp, my = o.origin.y - (Math.floor(deepIdx / G) + 0.5 - M) * o.origin.mpp;
+      calibrateDem(L.CRS.EPSG3857.unproject(L.point(mx, my)), deepest);
+    }
+    // Two passes of a 3-cell mean (across, then down) that never reach over the shoreline: removes the 0.4-ft gray steps
+    const pass = (src, step) => {
+      const out = new Float32Array(G * G);
+      for (let i = 0; i < G * G; i++) {
+        if (!ok[i]) continue;
+        const x = i % G;
+        let s = src[i], n = 1;
+        if (step === 1 ? x > 0 : i >= G) { const j = i - step; if (ok[j]) { s += src[j]; n++; } }
+        if (step === 1 ? x < G - 1 : i < G * G - G) { const j = i + step; if (ok[j]) { s += src[j]; n++; } }
+        out[i] = s / n;
+      }
+      return out;
+    };
+    const z = pass(pass(pass(pass(raw, 1), G), 1), G);
+    const lo = settings.depthMin || 0, hi = settings.depthMax >= 999 ? 1e9 : settings.depthMax;
+    const im = tctx.createImageData(N, N), out = im.data;
+    const ve = 7 * 0.3048 / groundM;   // feet of depth per cell, as a slope, exaggerated so gentle lake bottoms still show their shape
+    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+      const i = (y + M) * G + x + M; if (!ok[i]) continue;
+      // Light from the northwest: bottom that falls away toward the southeast sits in shade
+      const zl = ok[i - 1] ? z[i - 1] : z[i], zr = ok[i + 1] ? z[i + 1] : z[i], zu = ok[i - G] ? z[i - G] : z[i], zd = ok[i + G] ? z[i + G] : z[i];
+      const gx = (zl - zr) / 2 * ve, gy = (zd - zu) / 2 * ve;          // slope of the bottom's height toward the east and the north
+      const lit = (1 + 0.707 * (gx - gy)) / Math.sqrt(1 + gx * gx + gy * gy);
+      const f = Math.max(0.74, Math.min(1.14, 0.5 + 0.5 * lit));
+      const k = Math.min(1099, Math.max(0, Math.round(z[i] * 10))) * 3, q = (y * N + x) * 4;
+      if (z[i] < lo || z[i] > hi) {   // outside the highlighted range: a dim blue-gray, so the chosen depths stand out
+        const g = (RAMP_LUT[k] * 0.3 + RAMP_LUT[k + 1] * 0.59 + RAMP_LUT[k + 2] * 0.11) * f;
+        out[q] = 18 + g * 0.16; out[q + 1] = 30 + g * 0.18; out[q + 2] = 46 + g * 0.2; out[q + 3] = 205;
+      } else { out[q] = Math.min(255, RAMP_LUT[k] * f); out[q + 1] = Math.min(255, RAMP_LUT[k + 1] * f); out[q + 2] = Math.min(255, RAMP_LUT[k + 2] * f); out[q + 3] = 255; }
+    }
+    const sh = document.createElement('canvas'); sh.width = sh.height = N; sh.getContext('2d').putImageData(im, 0, 0);
+    const ctx = canvas.getContext('2d'); ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(sh, 0, 0, N, N, 0, 0, canvas.width, canvas.height);
+  }
+  const DepthFill = L.GridLayer.extend({
+    options: { tileSize: 512, minZoom: 9, updateWhenIdle: true, updateWhenZooming: false, keepBuffer: 2, className: 'fn-relief', zIndex: 2, attribution: 'Depth data © MN DNR' },
+    createTile(coords, done) {
+      const canvas = L.DomUtil.create('canvas', 'leaflet-tile');
+      const size = this.getTileSize().x, dpr = Math.min(2, window.devicePixelRatio || 1);
+      canvas.width = canvas.height = size * dpr;
+      const b = this._tileCoordsToBounds(coords);
+      // From zoom 15 this is the very request the 1-ft contours make, so the picture is downloaded once
+      const N = coords.z >= 15 ? 256 : 500, M = 6, G = N + 2 * M;
+      const sw = L.CRS.EPSG3857.project(b.getSouthWest()), ne = L.CRS.EPSG3857.project(b.getNorthEast());
+      const mpp = (ne.x - sw.x) / N, pad = mpp * M;
+      const q = new URLSearchParams({ bbox: `${sw.x - pad},${sw.y - pad},${ne.x + pad},${ne.y + pad}`, bboxSR: '3857', imageSR: '3857', size: `${G},${G}`, format: 'png32', transparent: 'true', layers: 'show:3', f: 'image' });
+      const img = new Image(); img.crossOrigin = 'anonymous';
+      img.onload = () => {
+        try { drawFill(canvas, img, { N, M, G, groundM: mpp * Math.cos(b.getCenter().lat * Math.PI / 180), origin: { x: sw.x, y: ne.y, mpp } }); } catch (e) { /* leave the tile empty */ }
+        done(null, canvas);
+      };
+      img.onerror = () => done(null, canvas);
+      img.src = `${C.gis.bathy}/export?${q.toString()}`;
+      return canvas;
+    }
+  });
+
+  const sls = (rgba, width) => ({ type: 'esriSLS', style: 'esriSLSSolid', color: rgba, width });
+  /* ---------- the few lakes with no depth surface ----------
+     Nineteen lakes (Kitchi, Marion in Otter Tail County, Alice, Rabbit...) have the DNR's shaded picture but no depth surface,
+     so DepthFill has nothing to paint from. data/state-shade.json (tools/build_state_shade.py) holds their outlines; inside
+     them this layer shows the DNR's picture, as the whole map used to. Its colors are the DNR's, not the depth key's. Tiles
+     that touch none of those lakes make no request. */
+  let borrowed = null;   // [{ w, s, e, n, rings: [Float64Array of web-mercator x,y pairs] }]
   const R_MERC = 6378137;
-  function loadGaps() {
-    if (gaps) return;
-    fetch(`data/shade-gaps.json?v=${C.version}`).then(r => r.json()).then(j => {
-      gaps = (j.lakes || []).map(([dow, rings]) => {
+  function loadBorrowed() {
+    if (borrowed) return;
+    fetch(`data/state-shade.json?v=${C.version}`).then(r => r.json()).then(j => {
+      borrowed = (j.lakes || []).map(([dow, rings]) => {
         const g = { dow, w: 180, s: 90, e: -180, n: -90, rings: [] };
         for (const ring of rings) {
           const m = new Float64Array(ring.length);
@@ -217,82 +294,47 @@ FN.map = (() => {
         }
         return g;
       });
-      if (overlays.fill && map.hasLayer(overlays.fill)) overlays.fill.redraw();
-    }).catch(() => { /* those lakes stay unshaded until the next visit */ });
+      if (overlays.state && map.hasLayer(overlays.state)) overlays.state.redraw();
+    }).catch(() => { /* those lakes stay uncolored until the next visit */ });
   }
-  function drawFill(canvas, img, o) {
-    const { N, M, G, origin, groundM, lakes } = o;
-    const tmp = document.createElement('canvas'); tmp.width = tmp.height = G;
-    const tctx = tmp.getContext('2d', { willReadFrequently: true }); tctx.drawImage(img, 0, 0, G, G);
-    const px = tctx.getImageData(0, 0, G, G).data;
-    // Which cells belong to a listed lake: its outline, filled and stroked wide enough to cover a simplified shoreline
-    const mc = document.createElement('canvas'); mc.width = mc.height = G;
-    const mctx = mc.getContext('2d', { willReadFrequently: true });
-    const path = new Path2D();
-    for (const g of lakes) for (const r of g.rings) {
-      for (let i = 0; i < r.length; i += 2) { const x = (r[i] - origin.x) / origin.mpp + M, y = (origin.y - r[i + 1]) / origin.mpp + M; if (i) path.lineTo(x, y); else path.moveTo(x, y); }
-      path.closePath();
-    }
-    mctx.fillStyle = mctx.strokeStyle = '#000'; mctx.lineJoin = 'round'; mctx.lineWidth = Math.max(4, 120 / groundM);   // the saved outlines are simplified to about 35 m, so pad by 60 m a side
-    mctx.fill(path); mctx.stroke(path);
-    const mask = mctx.getImageData(0, 0, G, G).data;
-    const raw = new Float32Array(G * G), ok = new Uint8Array(G * G);
-    let any = false;
-    for (let i = 0, p = 0; i < G * G; i++, p += 4) if (px[p + 3] > 200 && px[p] > 1 && mask[p + 3] > 60) { ok[i] = 1; raw[i] = (255 - px[p]) * demK; any = true; }
-    if (!any) return;
-    const blur = src => {   // 3x3 mean that never reaches across the shoreline
-      const out = new Float32Array(G * G);
-      for (let y = 0; y < G; y++) for (let x = 0; x < G; x++) {
-        const i = y * G + x; if (!ok[i]) continue;
-        let s = 0, n = 0;
-        for (let dy = -1; dy <= 1; dy++) { const yy = y + dy; if (yy < 0 || yy >= G) continue; for (let dx = -1; dx <= 1; dx++) { const xx = x + dx; if (xx < 0 || xx >= G) continue; const j = yy * G + xx; if (ok[j]) { s += src[j]; n++; } } }
-        out[i] = s / n;
-      }
-      return out;
-    };
-    const z = blur(blur(raw));
-    const im = tctx.createImageData(N, N), out = im.data;
-    const ve = 7 * 0.3048 / groundM;   // feet of depth per cell, as a slope, exaggerated so gentle lake bottoms still show their shape
-    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
-      const i = (y + M) * G + x + M; if (!ok[i]) continue;
-      // Light from the northwest: bottom that falls away toward the southeast sits in shade
-      const zl = ok[i - 1] ? z[i - 1] : z[i], zr = ok[i + 1] ? z[i + 1] : z[i], zu = ok[i - G] ? z[i - G] : z[i], zd = ok[i + G] ? z[i + G] : z[i];
-      const gx = (zl - zr) / 2 * ve, gy = (zd - zu) / 2 * ve;          // slope of the bottom's height toward the east and the north
-      const lit = (1 + 0.707 * (gx - gy)) / Math.sqrt(1 + gx * gx + gy * gy);
-      const f = Math.max(0.74, Math.min(1.14, 0.5 + 0.5 * lit));
-      const k = Math.min(1099, Math.max(0, Math.round(z[i] * 10))) * 3, q = (y * N + x) * 4;
-      out[q] = Math.min(255, RAMP_LUT[k] * f); out[q + 1] = Math.min(255, RAMP_LUT[k + 1] * f); out[q + 2] = Math.min(255, RAMP_LUT[k + 2] * f); out[q + 3] = 255;
-    }
-    const sh = document.createElement('canvas'); sh.width = sh.height = N; sh.getContext('2d').putImageData(im, 0, 0);
-    const ctx = canvas.getContext('2d'); ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(sh, 0, 0, N, N, 0, 0, canvas.width, canvas.height);
-  }
-  const DepthFill = L.GridLayer.extend({
-    options: { tileSize: 512, minZoom: 9, updateWhenIdle: true, updateWhenZooming: false, keepBuffer: 2, className: 'fn-relief fn-fill', zIndex: 1 },
+  const StateShade = L.GridLayer.extend({
+    options: { tileSize: 512, minZoom: 9, updateWhenIdle: true, updateWhenZooming: false, keepBuffer: 2, className: 'fn-relief', zIndex: 1 },
     createTile(coords, done) {
       const canvas = L.DomUtil.create('canvas', 'leaflet-tile');
-      const size = this.getTileSize().x, dpr = Math.min(2, window.devicePixelRatio || 1);
-      canvas.width = canvas.height = size * dpr;
+      const size = this.getTileSize().x;
+      canvas.width = canvas.height = size;
       const b = this._tileCoordsToBounds(coords);
-      const lakes = gaps ? gaps.filter(g => g.e > b.getWest() && g.w < b.getEast() && g.n > b.getSouth() && g.s < b.getNorth()) : [];
+      const lakes = borrowed ? borrowed.filter(g => g.e > b.getWest() && g.w < b.getEast() && g.n > b.getSouth() && g.s < b.getNorth()) : [];
       if (!lakes.length) { setTimeout(() => done(null, canvas), 0); return canvas; }
-      // From zoom 15 this is the very request the 1-ft contours make, so the picture is downloaded once
-      const N = coords.z >= 15 ? 256 : 448, M = 6, G = N + 2 * M;
       const sw = L.CRS.EPSG3857.project(b.getSouthWest()), ne = L.CRS.EPSG3857.project(b.getNorthEast());
-      const mpp = (ne.x - sw.x) / N, pad = mpp * M;
-      const q = new URLSearchParams({ bbox: `${sw.x - pad},${sw.y - pad},${ne.x + pad},${ne.y + pad}`, bboxSR: '3857', imageSR: '3857', size: `${G},${G}`, format: 'png32', transparent: 'true', layers: 'show:3', f: 'image' });
+      const mpp = (ne.x - sw.x) / size;
+      const q = new URLSearchParams({ bbox: `${sw.x},${sw.y},${ne.x},${ne.y}`, bboxSR: '3857', imageSR: '3857', size: `${size},${size}`, format: 'png32', noData: '255', noDataInterpretation: 'esriNoDataMatchAll', f: 'image' });
       const img = new Image(); img.crossOrigin = 'anonymous';
       img.onload = () => {
-        try { drawFill(canvas, img, { N, M, G, lakes, groundM: mpp * Math.cos(b.getCenter().lat * Math.PI / 180), origin: { x: sw.x, y: ne.y, mpp } }); } catch (e) { /* leave the tile empty */ }
+        try {
+          const ctx = canvas.getContext('2d');
+          ctx.drawImage(img, 0, 0, size, size);
+          // Keep only what lies inside the listed lakes; the saved outlines are simplified to about 35 m, so pad by 60 m a side
+          const path = new Path2D();
+          for (const g of lakes) for (const r of g.rings) {
+            for (let i = 0; i < r.length; i += 2) { const x = (r[i] - sw.x) / mpp, y = (ne.y - r[i + 1]) / mpp; if (i) path.lineTo(x, y); else path.moveTo(x, y); }
+            path.closePath();
+          }
+          const keep = document.createElement('canvas'); keep.width = keep.height = size;
+          const k = keep.getContext('2d'); k.fillStyle = k.strokeStyle = '#000'; k.lineJoin = 'round';
+          k.lineWidth = Math.max(4, 120 / (mpp * Math.cos(b.getCenter().lat * Math.PI / 180)));
+          k.fill(path); k.stroke(path);
+          ctx.globalCompositeOperation = 'destination-in';
+          ctx.drawImage(keep, 0, 0);
+        } catch (e) { /* leave the tile as drawn */ }
         done(null, canvas);
       };
       img.onerror = () => done(null, canvas);
-      img.src = `${C.gis.bathy}/export?${q.toString()}`;
+      img.src = `${C.gis.relief}/exportImage?${q.toString()}`;
       return canvas;
     }
   });
 
-  const sls = (rgba, width) => ({ type: 'esriSLS', style: 'esriSLSSolid', color: rgba, width });
   const mapLayer = id => ({ type: 'mapLayer', mapLayerId: id });
 
   function depthDef() {
@@ -403,9 +445,9 @@ FN.map = (() => {
     base.street = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap contributors' });
     base.dark = L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', { maxZoom: 19, subdomains: 'abcd', attribution: '© OpenStreetMap, © CARTO' });
 
-    overlays.relief = new DynamicLayer(C.gis.relief, { className: 'fn-relief', zIndex: 2, op: 'exportImage', minZoom: 9, opacity: settings.opacity, renderScale: 1, format: 'png8', params: { noData: '255', noDataInterpretation: 'esriNoDataMatchAll' }, attribution: 'Depth data © MN DNR' });
+    overlays.relief = new DepthFill({ opacity: settings.opacity });
+    overlays.state = new StateShade({ opacity: settings.opacity });
     overlays.contours = new DynamicLayer(C.gis.bathy, { zIndex: 5, minZoom: C.map.contourMinZoom, opacity: 1, renderScale: 1.5, params: z => ({ dynamicLayers: contourLayers(z) }) });
-    overlays.fill = new DepthFill({ opacity: settings.opacity });
     overlays.fine = new FineDepth({ mode: 'lines', zIndex: 3, minZoom: 15 });
     overlays.slope = new FineDepth({ mode: 'slope', zIndex: 6, minZoom: 12, className: 'fn-slope' });
     overlays.outlines = new DynamicLayer(C.gis.bathy, {
@@ -422,7 +464,7 @@ FN.map = (() => {
     applySettings();
     map.on('moveend zoomend', scheduleLabels);
     map.on('moveend zoomend', refreshLandings);
-    setTimeout(loadGaps, 300);       // the list of lakes with no state shading (one small file, kept by the service worker)
+    setTimeout(loadBorrowed, 300);   // the short list of lakes that still need the DNR's own picture (one small file)
     setTimeout(loadLandings, 600);   // after the first paint: two small requests, kept on the device for a week
     scheduleLabels();
     let viewTimer = null;
@@ -439,14 +481,14 @@ FN.map = (() => {
     for (const k of Object.keys(base)) if (map.hasLayer(base[k])) map.removeLayer(base[k]);
     (base[settings.basemap] || base.sat).addTo(map);
     map.getContainer().classList.toggle('basemap-light', settings.basemap === 'street' || settings.basemap === 'topo');
-    const want = { outlines: true, relief: settings.relief, fill: settings.relief, contours: settings.contours, fine: !!settings.fine, slope: !!settings.dropoffs };
+    const want = { outlines: true, relief: settings.relief, state: settings.relief, contours: settings.contours, fine: !!settings.fine, slope: !!settings.dropoffs };
     for (const [k, on] of Object.entries(want)) {
       const l = overlays[k];
       if (on && !map.hasLayer(l)) l.addTo(map);
       if (!on && map.hasLayer(l)) map.removeLayer(l);
     }
     overlays.relief.setOpacity(settings.opacity);
-    overlays.fill.setOpacity(settings.opacity);
+    overlays.state.setOpacity(settings.opacity);
     if (accessGroup) accessGroup.bringToFront && accessGroup.bringToFront();
     syncRadar();
     if (structGroup) { if (settings.structure !== false && !map.hasLayer(structGroup)) structGroup.addTo(map); if (settings.structure === false && map.hasLayer(structGroup)) map.removeLayer(structGroup); }
@@ -491,6 +533,7 @@ FN.map = (() => {
     applySettings();
     if (redraw) overlays.contours.redraw();
     if (redrawFine) for (const k of ['fine', 'slope']) if (map.hasLayer(overlays[k])) overlays[k].redraw();
+    if ((('depthMin' in patch) || ('depthMax' in patch)) && map.hasLayer(overlays.relief)) overlays.relief.redraw();
     if ('landings' in patch) renderLandings();
     if ('aerialYear' in patch && map.hasLayer(base.aerial)) base.aerial.eachLayer(l => { if (l.wmsParams) l.redraw(); });
     if ('names' in patch) renderLabels();

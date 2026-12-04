@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""Find the mapped lakes that the DNR's shaded depth picture leaves blank.
+"""Find the lakes the app cannot color itself and must borrow the DNR's shaded picture for.
 
 The DNR publishes two things for a mapped lake: a depth surface (bathymetry MapServer, layer 3) and a
-colored, shaded picture of it (the shaded relief ImageServer). About one lake in six has the surface
-but no picture, so the map shows it as bare water with contour lines. This script checks every lake
-outline against both services and writes the outlines of the lakes with no picture to
-data/shade-gaps.json. The app paints its own depth colors inside those outlines (js/map.js, DepthFill).
+colored, shaded picture of it (the shaded relief ImageServer). The app paints its own depth colors from
+the surface, so a color means the same depth on every lake (js/map.js, DepthFill). A handful of lakes
+have the picture but no surface. This script checks every lake outline against both services and writes
+the outlines of those lakes to data/state-shade.json; the app shows the DNR's picture inside them
+(js/map.js, StateShade). It also reports how many lakes have a surface but no picture, which is the
+reason the app stopped relying on the picture.
 
-Run:  python3 tools/build_shade_gaps.py        (about 10 minutes, ~4,000 small requests)
+Run:  python3 tools/build_state_shade.py        (about 10 minutes, ~4,000 small requests)
 """
 import concurrent.futures as cf
 import datetime
@@ -22,10 +24,10 @@ import zlib
 
 BATHY = "https://enterprise.gisdata.mn.gov/aghost/rest/services/us_mn_state_dnr/water_lake_bathymetry/MapServer"
 RELIEF = "https://enterprise.gisdata.mn.gov/aghost/rest/services/us_mn_state_dnr/water_lake_bathy_shaded_relief/ImageServer"
-OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "shade-gaps.json")
+OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "state-shade.json")
 N = 72            # longest side of the check image, in cells
-MIN_CELLS = 6     # a lake needs this many depth cells to be judged
-GAP_BELOW = 0.5   # share of depth cells with a picture, below which the lake counts as blank
+MIN_CELLS = 6     # a lake needs this many cells inside its outline to be judged
+HAS = 0.3         # share of a lake's cells a service must cover to count as "has it"
 OUTLINE_TOL = 0.0004   # degrees (about 35 m): how far the saved outline may stray from the real shore; js/map.js pads by more
 
 
@@ -187,14 +189,14 @@ def check(f):
     except Exception as e:
         return dict(f, error=str(e))
     mask = inside_mask(f["rings"], x0, y1, mpp, w, h)
-    cells = shaded = 0
+    inside = surface = picture = 0
     for i, (d, r) in enumerate(zip(dem, rel)):
-        if not mask[i] or d[3] < 200 or d[0] <= 1:
+        if not mask[i]:
             continue
-        cells += 1
-        if r[3] > 200 and r[:3] != (255, 255, 255):
-            shaded += 1
-    return dict(f, cells=cells, shaded=shaded)
+        inside += 1
+        surface += d[3] >= 200 and d[0] > 1
+        picture += r[3] > 200 and r[:3] != (255, 255, 255)
+    return dict(f, inside=inside, surface=surface, picture=picture)
 
 
 def main():
@@ -207,19 +209,24 @@ def main():
             if i % 200 == 0:
                 print(f"  checked {i}", flush=True)
     errors = [r for r in done if "error" in r]
-    no_depth = [r for r in done if r.get("cells", 0) < MIN_CELLS and "error" not in r]
-    judged = [r for r in done if r.get("cells", 0) >= MIN_CELLS]
-    gaps = [r for r in judged if r["shaded"] / r["cells"] < GAP_BELOW]
-    gaps.sort(key=lambda r: r["dow"])
+    judged = [r for r in done if r.get("inside", 0) >= MIN_CELLS]
+    has = lambda r, k: r[k] / r["inside"] > HAS
+    borrow = sorted((r for r in judged if has(r, "picture") and r["surface"] < 0.5 * r["picture"]), key=lambda r: r["dow"])
+    no_picture = [r for r in judged if has(r, "surface") and r["picture"] < 0.5 * r["surface"]]
+    neither = [r for r in judged if not has(r, "surface") and not has(r, "picture")]
     out = {
         "built": datetime.date.today().isoformat(),
         "checked": len(judged),
-        "lakes": [[r["dow"], outline_for_app(r["rings"])] for r in gaps],
+        "lakes": [[r["dow"], outline_for_app(r["rings"])] for r in borrow],
     }
     with open(OUT, "w") as fh:
         json.dump(out, fh, separators=(",", ":"))
-    print(f"judged {len(judged)}, blank {len(gaps)}, no depth surface {len(no_depth)}, errors {len(errors)}")
-    print(f"blank acres {round(sum(r['acres'] for r in gaps))} of {round(sum(r['acres'] for r in judged))}")
+    print(f"judged {len(judged)}, errors {len(errors)}")
+    print(f"picture but no depth surface (borrowed from the DNR): {len(borrow)}")
+    for r in borrow:
+        print(f"    {r['dow']} {r['name']} ({round(r['acres'])} acres)")
+    print(f"depth surface but no picture (the app colors these itself): {len(no_picture)}")
+    print(f"neither (outline only, stays uncolored): {len(neither)}")
     print(f"wrote {os.path.normpath(OUT)} ({os.path.getsize(OUT) // 1024} KB)")
     for r in errors[:10]:
         print("  error", r["dow"], r["name"], r["error"])

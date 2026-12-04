@@ -893,7 +893,7 @@
 
   /* ---------- events (delegated) ---------- */
   // Things done on the map itself (layers, pin tools, popups): they never drag a closed panel back up
-  const MAP_ONLY = new Set(['sheet-close', 'sheet-open', 'layers-close', 'basemap', 'aerial-year', 'structure-go', 'depth-reset', 'pin-gps', 'pin-place', 'pin-cancel', 'pin-menu-close', 'pin-here', 'pin-open', 'pin-copy', 'pin-delete', 'fly', 'zoom-lake', 'radar-toggle', 'feed-pin']);
+  const MAP_ONLY = new Set(['sheet-close', 'sheet-open', 'layers-close', 'basemap', 'aerial-year', 'structure-go', 'depth-reset', 'depth-band', 'pin-gps', 'pin-place', 'pin-cancel', 'pin-menu-close', 'pin-here', 'pin-open', 'pin-copy', 'pin-delete', 'fly', 'zoom-lake', 'radar-toggle', 'feed-pin']);
   document.addEventListener('click', e => {
     const el = e.target.closest('[data-action]');
     if (!el) {
@@ -944,6 +944,11 @@
       case 'basemap': FN.map.update({ basemap: el.dataset.v }); renderLayers(); break;
       case 'aerial-year': FN.map.update({ aerialYear: el.dataset.v }); renderLayers(); break;
       case 'depth-reset': FN.map.update({ depthMin: 0, depthMax: 999 }); renderLayers(); break;
+      case 'depth-band': {   // tap a row of the depth key: highlight that depth, or clear it if it is the one already lit
+        const cur = FN.map.getSettings(), min = Number(el.dataset.min), max = Number(el.dataset.max);
+        FN.map.update(cur.depthMin === min && cur.depthMax === max ? { depthMin: 0, depthMax: 999 } : { depthMin: min, depthMax: max });
+        renderLayers(); break;
+      }
       case 'top': openTop(); break;
       case 'top-species': S.topSpecies = el.dataset.code; U.store.set('fn.topSpecies', S.topSpecies); rerender(); break;
       case 'top-mode': S.topMode = el.dataset.mode; U.store.set('fn.topMode', S.topMode); rerender(); break;
@@ -1068,8 +1073,8 @@
   for (const id of ['layers-panel', 'legend', 'pin-menu']) toolWatch.observe(document.getElementById(id), { attributes: true, attributeFilter: ['class'] });
   $('#fab-layers').addEventListener('click', () => { renderLayers(); $('#layers-panel').classList.toggle('hidden'); $('#legend').classList.add('hidden'); closePinMenu(); });
   $('#fab-legend').addEventListener('click', () => { $('#legend').classList.toggle('hidden'); $('#layers-panel').classList.add('hidden'); closePinMenu(); });
-  function renderLayers() { $('#layers-panel').innerHTML = FN.ui.layersPanel(FN.map.getSettings()); }
-  $('#legend').innerHTML = FN.ui.legend();
+  function renderLayers() { $('#layers-panel').innerHTML = FN.ui.layersPanel(FN.map.getSettings()); $('#legend').innerHTML = FN.ui.legend(FN.map.getSettings()); }
+  $('#legend').innerHTML = FN.ui.legend(FN.map.getSettings());
 
   /* ---------- boot ---------- */
   function routeFromHash() {

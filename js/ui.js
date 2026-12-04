@@ -586,7 +586,18 @@ FN.ui = (() => {
       <button class="btn small ghost" data-action="depth-reset">Reset</button></div></div>
     <p class="muted small">Contours appear at zoom 10+. The 1-ft lines and drop-off shading are estimated between the DNR's surveyed 5-ft contours. Depth data: MN DNR lake bathymetry (not for navigation).</p>`;
   }
-  const legend = () => `<div class="legend-title">Depth</div>${C.depthBands.map(b => `<div class="lg"><i style="background:${b.color}"></i>${b.label}</div>`).join('')}`;
+  // The depth key: the same colors the map paints on every lake. Tap a row to light up just that depth; tap it again to clear.
+  const legend = s => {
+    s = s || {};
+    const lo = s.depthMin || 0, hi = s.depthMax == null ? 999 : s.depthMax, on = lo > 0 || hi < 999;
+    let from = 0;
+    const rows = C.depthBands.map(b => {
+      const min = from; from = b.max;
+      const inRange = on && min >= lo && b.max <= hi;
+      return `<button class="lg ${on ? (inRange ? 'on' : 'off') : ''}" data-action="depth-band" data-min="${min}" data-max="${b.max}" aria-pressed="${inRange}"><i style="background:rgb(${b.fill.join(',')})"></i>${b.label}</button>`;
+    }).join('');
+    return `<div class="legend-title">Depth</div>${rows}${on ? '<button class="lg-all" data-action="depth-reset">Show all depths</button>' : '<div class="lg-hint">Tap a depth to highlight it</div>'}`;
+  };
 
   const depthPopup = (res, currentId, latlng) => {
     let html = '';

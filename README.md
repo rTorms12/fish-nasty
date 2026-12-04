@@ -53,7 +53,7 @@ Netlify Drop (drag the folder onto app.netlify.com/drop) and Cloudflare Pages wo
 | Fisheries surveys, catch tables, lengths, narrative, clarity | MN DNR LakeFinder | `maps.dnr.state.mn.us/cgi-bin/lakefinder/detail.cgi?type=lake_survey` |
 | Stocking records | MN DNR LakeFinder | `maps.dnr.state.mn.us/cgi-bin/lakefinder/fish_stocking.cgi` |
 | Depth contours, lake outlines, depth at a point | MN Geospatial Commons (DNR Lake Bathymetry) | `enterprise.gisdata.mn.gov/aghost/rest/services/us_mn_state_dnr/water_lake_bathymetry/MapServer` |
-| Shaded depth fill | MN Geospatial Commons | `.../water_lake_bathy_shaded_relief/ImageServer` |
+| Depth fill | drawn by the app from the bathymetry service's depth surface (layer 3); the DNR's `.../water_lake_bathy_shaded_relief/ImageServer` picture only for 19 lakes with no surface |
 | Public water accesses (looked up by lake id and by the lake's bounding box, since ~550 DNR access records carry no lake id) | MN Geospatial Commons | `.../struc_water_access_sites/FeatureServer` |
 | Weather (hourly, 7 days + 2 days history for pressure trend) | Open-Meteo | `api.open-meteo.com/v1/forecast` |
 | Sun, moon phase, moonrise/set, moon transit | SunCalc (computed on device) | — |
@@ -136,7 +136,7 @@ sw.js                 service worker: offline shell + cached DNR/weather data
 serve.command         double-click launcher for the Mac (runs serve.py)
 serve.py              local web server with no-cache headers
 tools/build_rankings.py  builds data/rankings.json (Top 20 lakes) from DNR surveys
-tools/build_shade_gaps.py  builds data/shade-gaps.json (lakes with no state depth shading)
+tools/build_state_shade.py  builds data/state-shade.json (the few lakes that need the DNR's own shaded picture)
 data/rankings.json    generated Top 20 rankings
 css/app.css           styles (dark, mobile-first; side panel on desktop)
 js/config.js          endpoints, depth bands, counties, helpers
@@ -172,7 +172,7 @@ The DNR's contours come in 5-ft steps (10 ft on some lakes) and most were traced
 - **Drop-off shading** (off by default). The same surface, colored by how fast the bottom falls: yellow for a break, red for a sharp drop, drawn above the contour lines.
 - **Aerial basemap.** Minnesota's own air photos (MnGeo WMS): statewide flights from 2015 to 2025, selectable by year because water clarity and glare differ between flights, plus a "Sharpest" option that lays county flights on top. With Depth shading switched off, clear lakes show sandbars, weed edges and reefs directly.
 
-- **Depth colors for lakes the state left blank.** The DNR's shaded picture has no data for about one mapped lake in six (Lake Washington in Meeker County, Otter Tail, Shagawa and others), even though the depth surface for those lakes exists. `tools/build_shade_gaps.py` checks every lake outline against both services and writes the outlines of the blank ones to `data/shade-gaps.json`. `DepthFill` in `js/map.js` paints a color per depth band plus soft shading of the bottom inside those outlines, from the same gray depth picture the 1-ft contours use. Tiles that touch none of the listed lakes make no request. Rerun the script now and then: `python3 tools/build_shade_gaps.py` (about 10 minutes).
+- **One color per depth, on every lake.** The DNR serves a ready-made shaded picture of its lakes, and the app used to show it. That picture is missing for 267 mapped lakes (Gull, Cass, Otter Tail, Washington in Meeker County...) and its colors do not mean the same depth from lake to lake. `DepthFill` in `js/map.js` now paints the fill itself from the gray depth picture the 1-ft contours use: the `fill` color of the depth band in `config.depthBands`, plus soft shading of the bottom's shape. The depth key shows the same colors; tapping a row highlights that depth and dims the rest (it sets the same depth range as the Layers panel). From zoom 15 the fill and the 1-ft contours share one download per tile. Nineteen lakes have the DNR's picture but no depth surface; `tools/build_state_shade.py` (about 10 minutes) lists them in `data/state-shade.json` and `StateShade` shows the DNR's picture inside their outlines only. Another 84 outlines have neither and stay uncolored.
 
 ## Public landings
 
@@ -190,7 +190,7 @@ Markers are kept at least 125 m apart (the more useful kind wins), limited per k
 
 ## Lake labels
 
-Each lake with a DNR page gets one chip on the map: a solid fish icon and the name in a dark see-through pill, and the whole chip is the tap target. The selected lake's chip turns bright blue and is always drawn, even zoomed out or with lake names switched off, so there is no separate selection marker. Lakes without a DNR page show a plain name. The depth shading is deepened with a CSS filter on its tile layer (`.fn-relief`).
+Each lake with a DNR page gets one chip on the map: a solid fish icon and the name in a dark see-through pill, and the whole chip is the tap target. The selected lake's chip turns bright blue and is always drawn, even zoomed out or with lake names switched off, so there is no separate selection marker. Lakes without a DNR page show a plain name. The depth shading is deepened with a CSS filter on its tile layer (`.fn-relief`); the depth key's swatches carry the same filter so they match.
 
 ## Navigation and the Back button
 
